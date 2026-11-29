@@ -102,11 +102,11 @@ Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_e
 28/11/26,F1,Angers-Lens,Over 2.5,1.73,61.0%,1.64,5.58,20.84,Over 2.5,+15.21,1167.57
 29/11/26,E0,Crystal Palace-Hull City,Over 2.5,1.73,60.8%,1.64,5.26,19.62,Over 2.5,+14.32,1181.89
 28/11/26,E0,Leeds United-Coventry City,Under 2.5,2.20,47.8%,2.09,5.19,11.78,Over 2.5,-11.78,1170.11
-29/11/26,F1,Lyon-Monaco,Over 2.5,1.92,54.7%,1.83,5.01,14.84,,,
-29/11/26,E0,Brighton & Hove Albion-Newcastle United,Over 2.5,1.55,67.4%,1.48,4.53,22.43,Under 2.5,-22.43,1147.68
+29/11/26,F1,Lyon-Monaco,Over 2.5,1.92,54.7%,1.83,5.01,14.84,Over 2.5,+13.65,1183.76
+29/11/26,E0,Brighton & Hove Albion-Newcastle United,Over 2.5,1.55,67.4%,1.48,4.53,22.43,Under 2.5,-22.43,1161.33
 29/11/26,SP1,Real Sociedad-Sevilla,Over 2.5,1.80,58.0%,1.72,4.44,15.14,,,
-28/11/26,F1,Le Havre-Strasbourg,Over 2.5,1.73,60.1%,1.66,3.94,14.72,Over 2.5,+10.75,1158.43
-29/11/26,F1,Auxerre-Marseille,Over 2.5,1.62,63.8%,1.57,3.35,14.73,Under 2.5,-14.73,1143.70
-29/11/26,I1,Como-Juventus,Under 2.5,2.07,49.7%,2.01,2.87,7.32,Over 2.5,-7.32,1136.38
-29/11/26,I1,Udinese-Fiorentina,Over 2.5,1.73,59.4%,1.69,2.67,9.97,Under 2.5,-9.97,1126.41
-28/11/26,E0,Ipswich Town-Aston Villa,Under 2.5,2.50,41.0%,2.44,2.56,4.66,Over 2.5,-4.66,1121.75
+28/11/26,F1,Le Havre-Strasbourg,Over 2.5,1.73,60.1%,1.66,3.94,14.72,Over 2.5,+10.75,1172.08
+29/11/26,F1,Auxerre-Marseille,Over 2.5,1.62,63.8%,1.57,3.35,14.73,Under 2.5,-14.73,1157.35
+29/11/26,I1,Como-Juventus,Under 2.5,2.07,49.7%,2.01,2.87,7.32,Over 2.5,-7.32,1150.03
+29/11/26,I1,Udinese-Fiorentina,Over 2.5,1.73,59.4%,1.69,2.67,9.97,Under 2.5,-9.97,1140.06
+28/11/26,E0,Ipswich Town-Aston Villa,Under 2.5,2.50,41.0%,2.44,2.56,4.66,Over 2.5,-4.66,1135.40
