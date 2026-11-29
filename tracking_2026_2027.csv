@@ -107,6 +107,6 @@ Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_e
 29/11/26,SP1,Real Sociedad-Sevilla,Over 2.5,1.80,58.0%,1.72,4.44,15.14,,,
 28/11/26,F1,Le Havre-Strasbourg,Over 2.5,1.73,60.1%,1.66,3.94,14.72,Over 2.5,+10.75,1163.54
 29/11/26,F1,Auxerre-Marseille,Over 2.5,1.62,63.8%,1.57,3.35,14.73,Under 2.5,-14.73,1148.81
-29/11/26,I1,Como-Juventus,Under 2.5,2.07,49.7%,2.01,2.87,7.32,,,
-29/11/26,I1,Udinese-Fiorentina,Over 2.5,1.73,59.4%,1.69,2.67,9.97,Under 2.5,-9.97,1138.84
-28/11/26,E0,Ipswich Town-Aston Villa,Under 2.5,2.50,41.0%,2.44,2.56,4.66,Over 2.5,-4.66,1134.18
+29/11/26,I1,Como-Juventus,Under 2.5,2.07,49.7%,2.01,2.87,7.32,Over 2.5,-7.32,1141.49
+29/11/26,I1,Udinese-Fiorentina,Over 2.5,1.73,59.4%,1.69,2.67,9.97,Under 2.5,-9.97,1131.52
+28/11/26,E0,Ipswich Town-Aston Villa,Under 2.5,2.50,41.0%,2.44,2.56,4.66,Over 2.5,-4.66,1126.86
