@@ -103,6 +103,12 @@ Every hyperparameter and model weight was validated under a strict causal expand
   <img src="docs/charts/v3_01_brier_benchmark.png" alt="DeepPitch v3 Multi-Season Brier Benchmark" width="96%" />
 </p>
 
+**Out-of-Sample Calibration (`2019–2026`, `n = 11,520` matches):** `1X2` achieves **`ECE = 0.66%`** across `34,560` outcomes (`0.87%` on the 2-year strictly blind holdout), staying within `±1.1%` across every operational probability decile (`10%–80%`). `Over 2.5` achieves **`ECE = 1.39%`** directly from Layer 3 Marco `9×9` without post-hoc calibration.
+
+<p align="center">
+  <img src="docs/charts/v3_05_calibration_deciles.png" alt="DeepPitch v3 Calibration Deciles (1X2 & Over 2.5)" width="96%" />
+</p>
+
 ---
 
 ### 2. Two-Year Strictly Blind Portfolio Simulation (`Aug 2024 → May 2026`)
