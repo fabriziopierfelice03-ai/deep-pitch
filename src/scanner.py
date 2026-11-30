@@ -49,6 +49,12 @@ from src.feature_builder import (
 from src.predict import predici_partita
 from src.predict_v2 import predici_partita_v2
 from src.v2_state_engine import LiveV2StateEngine
+from src.v3_engine import (
+    DeepPitchV3Engine,
+    PORTFOLIO_CFG,
+    bfe_it_net_odds,
+    extract_lineup_from_fotmob_match,
+)
 from src.injury_lineup import build_match_injury_report, check_injury_trap_guard
 from src.decision_engine import calculate_quarter_kelly
 
@@ -56,7 +62,18 @@ CACHE_DIR = os.path.join(BASE_DIR, "data", "scanner_cache")
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 TRACKING_CSV = os.path.join(BASE_DIR, "tracking_2026_2027.csv")
+TRACKING_T45M_CSV = os.path.join(BASE_DIR, "tracking_t45m_2026_2027.csv")
+BENCHMARK_V3_CSV = os.path.join(BASE_DIR, "benchmark_v3_2026_2027.csv")
 AUDIT_V2_CSV = os.path.join(BASE_DIR, "data", "v2_scan_audit.csv")
+
+BENCHMARK_V3_FIELDS = [
+    "Date", "League", "Match", "Market", "Bet", "Lineup_Type",
+    "Model_Prob", "Fair_Odds", "ADM_Best_Odds", "ADM_Book",
+    "BFE_IT_Net_Odds", "Sharp_Odds", "Exec_Odds", "Match_Vig_Perc",
+    "EV_Perc", "Buttafuori_Score", "Stake_Euro", "Result",
+    "Closing_Fair_Prob", "Realized_CLV_IT", "Realized_CLV_Sharp",
+    "Profit_IT", "Bankroll_IT", "Profit_Sharp", "Bankroll_Sharp",
+]
 
 from src.elo_fetcher import get_live_elo
 
@@ -128,30 +145,30 @@ def load_existing_tracking_keys(csv_path: str = TRACKING_CSV) -> set:
     return keys
 
 def append_bets_to_tracking(qualified_bets: List[Dict[str, Any]], csv_path: str = TRACKING_CSV) -> List[Dict[str, Any]]:
-    """Appends newly qualified bets to tracking CSV, skipping duplicates."""
+    """Appends newly qualified bets to tracking CSV, skipping duplicates (creates header if missing)."""
+    if not os.path.exists(csv_path):
+        with open(csv_path, 'w', encoding='utf-8') as f:
+            f.write("Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_euro,Result,Profit,Bankroll\n")
+
     existing_keys = load_existing_tracking_keys(csv_path)
     new_bets = []
-    
-    if not os.path.exists(csv_path):
-        return []
-
     lines_to_append = []
     for b in qualified_bets:
         date_csv = format_date_for_tracking(b.get('date', ''))
         b['date_csv'] = date_csv
-        
+
         match_title = b.get('match', '').replace(" - ", "-").strip()
         b['match_clean'] = match_title
-        
+
         sel = str(b.get('selection', '')).strip()
         key = (date_csv, norm_team(match_title), sel)
-        
+
         if key in existing_keys:
             continue
-            
+
         existing_keys.add(key)
         new_bets.append(b)
-        
+
         # Line format: Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_euro,Result,Profit,Bankroll
         line = (
             f"{date_csv},"
@@ -166,7 +183,7 @@ def append_bets_to_tracking(qualified_bets: List[Dict[str, Any]], csv_path: str 
             f",,\n"
         )
         lines_to_append.append(line)
-        
+
     if lines_to_append:
         with open(csv_path, 'a', encoding='utf-8') as f:
             for l in lines_to_append:
@@ -174,15 +191,95 @@ def append_bets_to_tracking(qualified_bets: List[Dict[str, Any]], csv_path: str 
         print(f"[*] [TRACKING] Aggiunte {len(lines_to_append)} nuove selezioni a {csv_path}")
     else:
         print("[*] [TRACKING] Nessuna nuova selezione da aggiungere (tutte gia' tracciate o 0 qualificate).")
-        
+
     return new_bets
 
-def git_commit_and_push(csv_path: str = TRACKING_CSV, count: int = 0) -> bool:
-    """Commits and pushes updated tracking CSV to GitHub origin main (with rebase sync)."""
-    repo_dir = os.path.dirname(os.path.abspath(csv_path))
+
+def append_bets_to_benchmark_v3(qualified_bets: List[Dict[str, Any]], csv_path: str = BENCHMARK_V3_CSV) -> int:
+    """Appends rich institutional v3 audit rows to benchmark_v3_2026_2027.csv (idempotent)."""
+    import csv as _csv
+
+    if not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0:
+        with open(csv_path, "w", encoding="utf-8", newline="") as fp:
+            writer = _csv.DictWriter(fp, fieldnames=BENCHMARK_V3_FIELDS)
+            writer.writeheader()
+
+    existing = set()
     try:
-        subprocess.run(["git", "-C", repo_dir, "add", "tracking_2026_2027.csv"], check=True)
-        msg = f"scan: auto-added {count} new qualified picks for upcoming matchday"
+        with open(csv_path, "r", encoding="utf-8", errors="ignore") as fp:
+            for row in _csv.DictReader(fp):
+                existing.add((
+                    str(row.get("Date", "")).strip(),
+                    norm_team(str(row.get("Match", "")).strip()),
+                    str(row.get("Bet", "")).strip(),
+                ))
+    except Exception:
+        pass
+
+    rows_new = []
+    for b in qualified_bets:
+        date_csv = b.get("date_csv") or format_date_for_tracking(b.get("date", ""))
+        match_clean = b.get("match_clean") or b.get("match", "").replace(" - ", "-").strip()
+        sel = str(b.get("selection", "")).strip()
+        key = (date_csv, norm_team(match_clean), sel)
+        if key in existing:
+            continue
+        existing.add(key)
+
+        market_lbl = "OU2.5" if sel in ("Over 2.5", "Under 2.5") else "1X2"
+        bfe_val = b.get("bfe_net_odds")
+        sharp_val = b.get("sharp_odds")
+        adm_val = b.get("adm_best_odds", b.get("bookmaker_odds"))
+        bf_score = b.get("buttafuori_score")
+
+        rows_new.append({
+            "Date": date_csv,
+            "League": b.get("league", ""),
+            "Match": match_clean,
+            "Market": market_lbl,
+            "Bet": sel,
+            "Lineup_Type": b.get("lineup_type", "unknown"),
+            "Model_Prob": f"{b['model_prob']:.2f}%",
+            "Fair_Odds": f"{b['fair_odds']:.3f}",
+            "ADM_Best_Odds": f"{adm_val:.2f}" if adm_val else "",
+            "ADM_Book": str(b.get("adm_book", b.get("best_bookmakers", ""))).replace(",", " /"),
+            "BFE_IT_Net_Odds": f"{bfe_val:.3f}" if bfe_val else "",
+            "Sharp_Odds": f"{sharp_val:.3f}" if sharp_val else "",
+            "Exec_Odds": f"{b['bookmaker_odds']:.3f}",
+            "Match_Vig_Perc": f"{b.get('match_vig_perc', 0.0):.2f}",
+            "EV_Perc": f"{b['ev_perc']:.2f}",
+            "Buttafuori_Score": f"{bf_score:+.4f}" if bf_score is not None else "",
+            "Stake_Euro": f"{b['stake_eur']:.2f}",
+            "Result": "",
+            "Closing_Fair_Prob": "",
+            "Realized_CLV_IT": "",
+            "Realized_CLV_Sharp": "",
+            "Profit_IT": "",
+            "Bankroll_IT": "",
+            "Profit_Sharp": "",
+            "Bankroll_Sharp": "",
+        })
+
+    if rows_new:
+        with open(csv_path, "a", encoding="utf-8", newline="") as fp:
+            writer = _csv.DictWriter(fp, fieldnames=BENCHMARK_V3_FIELDS)
+            for r in rows_new:
+                writer.writerow(r)
+        print(f"[*] [BENCHMARK v3] Aggiunte {len(rows_new)} righe audit a {csv_path}")
+    return len(rows_new)
+
+
+def git_commit_and_push(csv_paths: List[str], count: int = 0) -> bool:
+    """Commits and pushes updated tracking/benchmark CSVs to GitHub origin main (with rebase sync)."""
+    if not csv_paths:
+        return False
+    repo_dir = os.path.dirname(os.path.abspath(csv_paths[0]))
+    try:
+        rel_files = [os.path.basename(p) for p in csv_paths if os.path.exists(p)]
+        if not rel_files:
+            return False
+        subprocess.run(["git", "-C", repo_dir, "add"] + rel_files, check=True)
+        msg = f"scan(v3): auto-added {count} new qualified picks for upcoming matchday"
         subprocess.run(["git", "-C", repo_dir, "commit", "-m", msg], check=True)
         subprocess.run(["git", "-C", repo_dir, "pull", "--rebase", "--autostash", "origin", "main"], check=True)
         subprocess.run(["git", "-C", repo_dir, "push", "origin", "main"], check=True)
@@ -253,8 +350,12 @@ def send_telegram_scan_digest(new_bets: List[Dict[str, Any]], bankroll: float, s
 
     now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
 
-    eng_tag = str(scan_summary.get("engine", "v2")).upper()
-    if eng_tag == "V2":
+    eng_tag = str(scan_summary.get("engine", "v3")).upper()
+    if eng_tag == "V3":
+        eng_display = "V3"
+        ev_rule = "1X2 (Buttafuori >= -0.5%, Q-Kelly 2.0%) | O/U 2.5 (Buttafuori >= 0.0%, 1/8-Kelly 1.2%)"
+        kelly_label = "Kelly"
+    elif eng_tag == "V2":
         eng_display = "V2.2"
         ev_rule = "1X2: EV 2.5%-6.0% | O/U 2.5: EV 2.5%-8.0%"
         kelly_label = "Quarter-Kelly"
@@ -426,11 +527,31 @@ def is_adm_bookmaker(name: str) -> bool:
     return low in ADM_ALLOWED_BOOKMAKERS
 
 
+def is_betfair_exchange(name: str) -> bool:
+    if not name:
+        return False
+    low = name.strip().lower()
+    return ("betfair" in low) and ("exchange" in low)
+
+
+def is_sharp_bookmaker(name: str) -> bool:
+    if not name:
+        return False
+    low = name.strip().lower()
+    return ("pinnacle" in low) or ("betfair" in low and "exchange" in low)
+
+
 def fetch_betexplorer_best_odds(match_href: str) -> Optional[Dict[str, Any]]:
     """
-    Fetches live per-bookmaker 1X2 odds across active Italian ADM bookmakers
-    from BetExplorer's AJAX endpoint and returns the best available odd and
-    bookmaker names for each outcome ('1', 'X', '2').
+    Fetches live per-bookmaker 1X2 odds from BetExplorer's AJAX endpoint.
+    Returns:
+      - best: best executable IT odds across ADM books + Betfair Exchange IT NET (-4.5% comm)
+      - books: winning bookmaker names per outcome ('1', 'X', '2')
+      - adm_best: best pure ADM retail odds
+      - adm_books: winning ADM retail bookmaker names
+      - bfe_net: Betfair Exchange IT net odds tuple (or None)
+      - sharp: Pinnacle / Betfair Exchange gross / sharpest global book tuple
+      - n_bookmakers: count of active IT executable books
     """
     if not match_href:
         return None
@@ -439,7 +560,10 @@ def fetch_betexplorer_best_odds(match_href: str) -> Optional[Dict[str, Any]]:
         return None
     match_id = parts[-1]
     ep = f"https://www.betexplorer.com/match-odds/{match_id}/0/1x2/odds/?lang=it"
-    ref = f"https://www.betexplorer.com{match_href}" if match_href.startswith('/') else match_href
+    if match_href.startswith('/'):
+        ref = f"https://www.betexplorer.com{match_href}"
+    else:
+        ref = match_href
     req = urllib.request.Request(
         ep,
         headers={
@@ -455,7 +579,12 @@ def fetch_betexplorer_best_odds(match_href: str) -> Optional[Dict[str, Any]]:
         if not odds_html:
             return None
 
-        bookies = []
+        adm_bookies = []
+        exec_bookies = []
+        all_bookies = []
+        bfe_gross = None
+        pin_gross = None
+
         for attrs, row in re.findall(r'<tr([^>]*)>(.*?)</tr>', odds_html, re.DOTALL):
             if 'inactive' in attrs.lower():
                 continue
@@ -468,30 +597,75 @@ def fetch_betexplorer_best_odds(match_href: str) -> Optional[Dict[str, Any]]:
             else:
                 m_t = re.search(r'title="([^"]+)"', row)
                 bname = m_t.group(1).strip() if m_t else "Bookmaker"
-            if not is_adm_bookmaker(bname):
-                continue
             try:
                 q1, qx, q2 = float(vals[0]), float(vals[1]), float(vals[2])
-                if q1 > 1.01 and qx > 1.01 and q2 > 1.01:
-                    bookies.append((bname, q1, qx, q2))
+                if not (q1 > 1.01 and qx > 1.01 and q2 > 1.01):
+                    continue
             except ValueError:
                 continue
 
-        if not bookies:
+            all_bookies.append((bname, q1, qx, q2))
+            low = bname.lower()
+            if "pinnacle" in low:
+                pin_gross = (q1, qx, q2)
+            if is_betfair_exchange(bname):
+                bfe_gross = (q1, qx, q2)
+                n1 = bfe_it_net_odds(q1)
+                nx = bfe_it_net_odds(qx)
+                n2 = bfe_it_net_odds(q2)
+                if n1 and nx and n2:
+                    exec_bookies.append(("Betfair Exchange IT (-4.5%)", n1, nx, n2))
+            elif is_adm_bookmaker(bname):
+                adm_bookies.append((bname, q1, qx, q2))
+                exec_bookies.append((bname, q1, qx, q2))
+
+        if not exec_bookies:
             return None
 
         best_q = {}
         best_books = {}
+        adm_q = {}
+        adm_books = {}
         for idx, sel in enumerate(("1", "X", "2"), start=1):
-            max_val = max(b[idx] for b in bookies)
-            names = [b[0] for b in bookies if abs(b[idx] - max_val) < 1e-6]
+            max_val = max(b[idx] for b in exec_bookies)
+            names = [b[0] for b in exec_bookies if abs(b[idx] - max_val) < 1e-6]
             best_q[sel] = max_val
             best_books[sel] = names
+            if adm_bookies:
+                a_max = max(b[idx] for b in adm_bookies)
+                adm_q[sel] = a_max
+                adm_books[sel] = [b[0] for b in adm_bookies if abs(b[idx] - a_max) < 1e-6]
+            else:
+                adm_q[sel] = max_val
+                adm_books[sel] = names
+
+        if pin_gross is not None:
+            sharp_tuple = pin_gross
+        elif bfe_gross is not None:
+            sharp_tuple = bfe_gross
+        else:
+            sharp_tuple = (
+                max(b[1] for b in all_bookies),
+                max(b[2] for b in all_bookies),
+                max(b[3] for b in all_bookies),
+            )
+
+        bfe_net_tuple = None
+        if bfe_gross is not None:
+            bfe_net_tuple = (
+                bfe_it_net_odds(bfe_gross[0]),
+                bfe_it_net_odds(bfe_gross[1]),
+                bfe_it_net_odds(bfe_gross[2]),
+            )
 
         return {
             "best": (best_q["1"], best_q["X"], best_q["2"]),
             "books": best_books,
-            "n_bookmakers": len(bookies),
+            "adm_best": (adm_q["1"], adm_q["X"], adm_q["2"]),
+            "adm_books": adm_books,
+            "bfe_net": bfe_net_tuple,
+            "sharp": sharp_tuple,
+            "n_bookmakers": len(exec_bookies),
         }
     except Exception:
         return None
@@ -499,9 +673,8 @@ def fetch_betexplorer_best_odds(match_href: str) -> Optional[Dict[str, Any]]:
 
 def fetch_betexplorer_ou25_odds(match_href: str) -> Optional[Dict[str, Any]]:
     """
-    Fetches live per-bookmaker Over/Under 2.5 Goals odds across active Italian ADM
-    bookmakers from BetExplorer's AJAX endpoint (/ou/odds/?lang=it) and returns the
-    best available odd, consensus average, and bookmaker names for 'Over 2.5' / 'Under 2.5'.
+    Fetches live per-bookmaker Over/Under 2.5 Goals odds from BetExplorer's AJAX endpoint.
+    Includes Italian ADM books + Betfair Exchange IT NET (-4.5% comm) and captures Sharp odds.
     """
     if not match_href:
         return None
@@ -529,7 +702,12 @@ def fetch_betexplorer_ou25_odds(match_href: str) -> Optional[Dict[str, Any]]:
         if not odds_html:
             return None
 
-        bookies = []
+        adm_bookies = []
+        exec_bookies = []
+        all_bookies = []
+        bfe_gross = None
+        pin_gross = None
+
         for attrs, row in re.findall(r'<tr([^>]*)>(.*?)</tr>', odds_html, re.DOTALL):
             if 'inactive' in attrs.lower():
                 continue
@@ -548,30 +726,66 @@ def fetch_betexplorer_ou25_odds(match_href: str) -> Optional[Dict[str, Any]]:
                     bname = m_t.group(1).strip()
                 else:
                     bname = "Bookmaker"
-            if not is_adm_bookmaker(bname):
-                continue
             try:
                 qo, qu = float(vals[0]), float(vals[1])
-                if qo > 1.01 and qu > 1.01:
-                    bookies.append((bname, qo, qu))
+                if not (qo > 1.01 and qu > 1.01):
+                    continue
             except ValueError:
                 continue
 
-        if not bookies:
+            all_bookies.append((bname, qo, qu))
+            low = bname.lower()
+            if "pinnacle" in low:
+                pin_gross = (qo, qu)
+            if is_betfair_exchange(bname):
+                bfe_gross = (qo, qu)
+                no = bfe_it_net_odds(qo)
+                nu = bfe_it_net_odds(qu)
+                if no and nu:
+                    exec_bookies.append(("Betfair Exchange IT (-4.5%)", no, nu))
+            elif is_adm_bookmaker(bname):
+                adm_bookies.append((bname, qo, qu))
+                exec_bookies.append((bname, qo, qu))
+
+        if not exec_bookies:
             return None
 
-        best_o = max(b[1] for b in bookies)
-        best_u = max(b[2] for b in bookies)
-        avg_o = round(sum(b[1] for b in bookies) / len(bookies), 2)
-        avg_u = round(sum(b[2] for b in bookies) / len(bookies), 2)
-        books_o = [b[0] for b in bookies if abs(b[1] - best_o) < 1e-6]
-        books_u = [b[0] for b in bookies if abs(b[2] - best_u) < 1e-6]
+        best_o = max(b[1] for b in exec_bookies)
+        best_u = max(b[2] for b in exec_bookies)
+        avg_o = round(sum(b[1] for b in exec_bookies) / len(exec_bookies), 2)
+        avg_u = round(sum(b[2] for b in exec_bookies) / len(exec_bookies), 2)
+        books_o = [b[0] for b in exec_bookies if abs(b[1] - best_o) < 1e-6]
+        books_u = [b[0] for b in exec_bookies if abs(b[2] - best_u) < 1e-6]
+
+        if adm_bookies:
+            adm_o = max(b[1] for b in adm_bookies)
+            adm_u = max(b[2] for b in adm_bookies)
+            adm_books_o = [b[0] for b in adm_bookies if abs(b[1] - adm_o) < 1e-6]
+            adm_books_u = [b[0] for b in adm_bookies if abs(b[2] - adm_u) < 1e-6]
+        else:
+            adm_o, adm_u = best_o, best_u
+            adm_books_o, adm_books_u = books_o, books_u
+
+        if pin_gross is not None:
+            sharp_ou = pin_gross
+        elif bfe_gross is not None:
+            sharp_ou = bfe_gross
+        else:
+            sharp_ou = (max(b[1] for b in all_bookies), max(b[2] for b in all_bookies))
+
+        bfe_net_ou = None
+        if bfe_gross is not None:
+            bfe_net_ou = (bfe_it_net_odds(bfe_gross[0]), bfe_it_net_odds(bfe_gross[1]))
 
         return {
             "best": (best_o, best_u),
             "avg": (avg_o, avg_u),
             "books": {"Over 2.5": books_o, "Under 2.5": books_u},
-            "n_bookmakers": len(bookies),
+            "adm_best": (adm_o, adm_u),
+            "adm_books": {"Over 2.5": adm_books_o, "Under 2.5": adm_books_u},
+            "bfe_net": bfe_net_ou,
+            "sharp": sharp_ou,
+            "n_bookmakers": len(exec_bookies),
         }
     except Exception:
         return None
@@ -872,23 +1086,52 @@ def append_v2_audit_rows(audit_rows: List[Dict[str, Any]], csv_path: str = AUDIT
             writer.writerow(r)
 
 
-def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "v2") -> Dict[str, Any]:
+def run_matchday_scan(
+    mode: str = "auto",
+    publish: bool = False,
+    engine: str = "v3",
+    t45m: bool = False,
+    dry_run: bool = False,
+    no_sync: bool = False,
+) -> Dict[str, Any]:
     """
     Main scanner execution routine.
-    - mode='auto': Automatically detects matches in the upcoming window.
-    - engine='v2' (default): Deep-Pitch v2 Residual-Offset 5-Head Ensemble + FotMob Fresh-Injury/Lineup Guard.
+    - engine='v3' (default): DeepPitch v3 5-Layer Engine (Kalman K2+Fix2 + GK/Delta XI + Marco 9x9 + Mot/Rest + Piano 5 Buttafuori).
+    - engine='v2': Legacy Deep-Pitch v2.2 Residual-Offset Ensemble.
     - engine='v1': Legacy BettingNet v1 + Bayesian Shrinkage.
+    - t45m=True: Official confirmed-lineup T-45m shadow scan -> tracking_t45m_2026_2027.csv.
+    - dry_run=True: Evaluation-only smoke test (zero writes to CSVs or GitHub).
     """
+    if dry_run:
+        publish = False
+    mode_tag = "T-45M CONFIRMED" if t45m else "PRE-MATCH"
     print("==========================================================================")
-    print(f"      DEEP-PITCH ({engine.upper()}): OFFICIAL CERTIFIED PRE-MATCH SCANNER")
+    print(f"      DEEP-PITCH ({engine.upper()} | {mode_tag}): OFFICIAL CERTIFIED SCANNER")
     print("==========================================================================")
-    
+
     current_bankroll = get_current_bankroll()
     print(f"[*] Bankroll Operativo Attivo Rilevato: EUR {current_bankroll:.2f}")
     print("[*] Sorgente FotMob: API Data v2 (/api/data/leagues & /api/data/matchDetails)")
 
+    v3_engine = None
     v2_state_engine = None
-    if engine == "v2":
+    if engine == "v3":
+        print("[*] Inizializzazione DeepPitch v3 Engine (Kalman K2 + GK/Delta XI + Marco 9x9 + Buttafuori)...")
+        v3_engine = DeepPitchV3Engine()
+        if not no_sync:
+            sync_res = v3_engine.sync_live_2026_2027(save_bundle=(not dry_run))
+            print(
+                f"    - Live Sync 2026/27: +{sync_res['kalman_new']} match Kalman | "
+                f"+{sync_res['fotmob_new']} match FotMob | Stato aggiornato al {v3_engine.trained_through}"
+            )
+        else:
+            print(f"    - Sync saltato (--no-sync) | Stato bundle al {v3_engine.trained_through}")
+        print(
+            f"    - Squadre Kalman: {len(v3_engine.bundle['kalman']['team_state'])} | "
+            f"Portieri GK: {len(v3_engine.bundle['players']['gk_state'])} | "
+            f"Giocatori Movimento: {len(v3_engine.bundle['players']['outfield_state'])}"
+        )
+    elif engine == "v2":
         print("[*] Inizializzazione Deep-Pitch v2 Live State Engine (Past-Market + Exact DC npxG + EWMA)...")
         v2_state_engine = LiveV2StateEngine()
         print(f"    - Squadre indicizzate live: {len(v2_state_engine.team_state)} | Solver esatti attivi: {len(v2_state_engine.league_solvers)}/5 leghe")
@@ -906,6 +1149,7 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
     target_fixtures = []
     standings_cache = {}
     raw_standings_cache = {}
+    now_dt = datetime.now(timezone.utc)
 
     for lcode, conf in LEAGUE_CONFIG.items():
         u = f"https://www.fotmob.com/api/data/leagues?id={conf['fotmob_id']}"
@@ -916,12 +1160,7 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
         if 'fixtures' not in props:
             continue
         all_m = props['fixtures'].get('allMatches', [])
-        
-        # Dynamic lookahead window:
-        # Midweek scan (Mon-Wed): evaluate strictly midweek fixtures up to Thursday (delta_days <= 2)
-        # Thursday scan: up to Friday (delta_days <= 1)
-        # Weekend scan (Fri-Sun): evaluate weekend fixtures up to Monday (delta_days <= 3)
-        now_dt = datetime.now(timezone.utc)
+
         weekday = now_dt.weekday()
         if weekday in (0, 1, 2):
             max_lookahead = 2
@@ -932,15 +1171,20 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
 
         for m in all_m:
             st = m.get('status', {})
-            if st.get('finished', False):
+            if st.get('finished', False) or st.get('cancelled', False):
                 continue
             utc_time = st.get('utcTime') or m.get('time', {}).get('utcTime')
             if not utc_time:
                 continue
             try:
                 m_dt = datetime.fromisoformat(utc_time.replace('Z', '+00:00'))
-                delta_days = (m_dt.date() - now_dt.date()).days
-                if 0 <= delta_days <= max_lookahead:
+                if t45m:
+                    mins_to_ko = (m_dt - now_dt).total_seconds() / 60.0
+                    in_window = (15.0 <= mins_to_ko <= 80.0)
+                else:
+                    delta_days = (m_dt.date() - now_dt.date()).days
+                    in_window = (0 <= delta_days <= max_lookahead)
+                if in_window:
                     target_fixtures.append({
                         'league': lcode,
                         'fotmob_id': str(m.get('id')),
@@ -954,13 +1198,13 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
     print(f"[*] Totale incontri individuati nella finestra temporale: {len(target_fixtures)}")
 
     # 3. Evaluate each fixture
-    evaluated_results = []
     qualified_1x2_bets = []
     qualified_ou25_bets = []
     qualified_dnb_bets = []
     audit_rows = []
     skipped_no_odds = 0
     traps_blocked = 0
+    buttafuori_blocked = 0
 
     for idx, f in enumerate(target_fixtures, 1):
         lcode = f['league']
@@ -970,7 +1214,7 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
         t_str = f['time']
         title = f"{h_name} - {a_name}"
 
-        # Match live consensus odds + fetch best available ADM bookmaker odds
+        # Match live consensus odds + fetch best available ADM + Betfair IT NET + Sharp odds
         odds_entry = find_matched_odds(h_name, a_name, live_odds_by_league.get(lcode, {}))
         if not odds_entry:
             skipped_no_odds += 1
@@ -986,25 +1230,34 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
         if best_info:
             q1, qx, q2 = best_info["best"]
             best_books = best_info["books"]
+            adm_q1, adm_qx, adm_q2 = best_info.get("adm_best", (q1, qx, q2))
+            adm_books = best_info.get("adm_books", best_books)
+            bfe_net_3 = best_info.get("bfe_net")
+            sharp_3 = best_info.get("sharp", (q1, qx, q2))
             b1_lbl = "/".join(best_books["1"][:2])
             bx_lbl = "/".join(best_books["X"][:2])
             b2_lbl = "/".join(best_books["2"][:2])
             print(
                 f"[{idx:02d}/{len(target_fixtures)}] {lcode} | {title} "
                 f"(Avg: {avg_q1:.2f}-{avg_qx:.2f}-{avg_q2:.2f} | "
-                f"Best ADM: {q1:.2f}[{b1_lbl}] - {qx:.2f}[{bx_lbl}] - {q2:.2f}[{b2_lbl}])"
+                f"Best IT: {q1:.2f}[{b1_lbl}] - {qx:.2f}[{bx_lbl}] - {q2:.2f}[{b2_lbl}])"
             )
         else:
             q1, qx, q2 = avg_q1, avg_qx, avg_q2
+            adm_q1, adm_qx, adm_q2 = q1, qx, q2
             best_books = {"1": ["Media"], "X": ["Media"], "2": ["Media"]}
+            adm_books = best_books
+            bfe_net_3 = None
+            sharp_3 = (q1, qx, q2)
             print(f"[{idx:02d}/{len(target_fixtures)}] {lcode} | {title} (Odds Avg fallback: {q1:.2f} - {qx:.2f} - {q2:.2f})")
 
-        # Download match details (refresh upcoming cache if older than 6h so teamForm & injuries stay fresh)
+        # Download match details (bypass 6h cache in --t45m mode so official lineups are always live!)
         cache_f = os.path.join(CACHE_DIR, f"{mid}.json")
         m_data = None
+        cache_ttl = 120 if t45m else 21600
         if os.path.exists(cache_f):
             try:
-                if (datetime.now().timestamp() - os.path.getmtime(cache_f)) < 21600:
+                if (datetime.now().timestamp() - os.path.getmtime(cache_f)) < cache_ttl:
                     with open(cache_f, 'r', encoding='utf-8') as fp:
                         m_data = json.load(fp)
             except Exception:
@@ -1039,12 +1292,18 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
         h_rest, h_m14 = compute_rest_and_fatigue(t_str, home_matches)
         a_rest, a_m14 = compute_rest_and_fatigue(t_str, away_matches)
 
-        # Build Live FotMob Pre-Match Fresh-Injury & Lineup Report
+        # Build Live FotMob Pre-Match Fresh-Injury & Lineup Report + exact v3 player IDs
         h_recent_jsons = load_cached_past_match_jsons(teamForm[0])
         a_recent_jsons = load_cached_past_match_jsons(teamForm[1])
         injury_report = build_match_injury_report(m_data, h_name, a_name, h_recent_jsons, a_recent_jsons)
         h_inj = injury_report["home"]
         a_inj = injury_report["away"]
+        v3_lineup = extract_lineup_from_fotmob_match(m_data)
+
+        if t45m and v3_lineup["lineup_type"].lower() != "confirmed":
+            print(f"  [T-45M SKIP] Lineup non ancora confermato ({v3_lineup['lineup_type']}).")
+            continue
+
         if h_inj["fresh_missing_count"] > 0 or a_inj["fresh_missing_count"] > 0:
             print(
                 f"  [INJURY/XI ({injury_report['lineup_type']})] "
@@ -1053,7 +1312,47 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
                 f"Logit shift: {injury_report['net_logit_shift_home']:+.3f}"
             )
 
-        if engine == "v2" and v2_state_engine is not None:
+        pred_v3 = None
+        pred_v2 = None
+        ou25_info = None
+
+        if engine == "v3" and v3_engine is not None:
+            lconf = LEAGUE_CONFIG[lcode]
+            total_games = 34 if lconf["teams"] <= 18 else 38
+            ou25_info = fetch_betexplorer_ou25_odds(match_href)
+            ou25_avg_pair = ou25_info["avg"] if ou25_info is not None else None
+            pred_v3 = v3_engine.predict_match(
+                div=lcode,
+                home_team=h_name,
+                away_team=a_name,
+                match_date_iso=t_str[:10],
+                home_elo=h_elo,
+                away_elo=a_elo,
+                lineup=v3_lineup,
+                standings_rows=raw_standings_cache.get(lcode, []),
+                total_games=total_games,
+                rel_pos_1idx=lconf["rel"],
+                rest_days_h=h_rest,
+                rest_days_a=a_rest,
+                matches_14d_h=h_m14,
+                matches_14d_a=a_m14,
+                matchday=standings.matchday,
+                market_1x2_avg=(avg_q1, avg_qx, avg_q2),
+                market_ou25_avg=ou25_avg_pair,
+            )
+            p1, px, p2 = [float(x) for x in pred_v3["p_v3_1x2"]]
+            raw_v2_p = {"1": round(p1 * 100.0, 2), "X": round(px * 100.0, 2), "2": round(p2 * 100.0, 2)}
+            p_shin = pred_v3.get("p_shin_1x2")
+            if p_shin is not None:
+                shin_mkt_p = {"1": round(p_shin[0] * 100.0, 2), "X": round(p_shin[1] * 100.0, 2), "2": round(p_shin[2] * 100.0, 2)}
+            else:
+                shin_mkt_p = {"1": 0.0, "X": 0.0, "2": 0.0}
+            print(
+                f"  [V3 {pred_v3['lineup_type']}] lam=({pred_v3['lam_v3'][0]:.2f}, {pred_v3['lam_v3'][1]:.2f}) | "
+                f"1X2=({p1*100:.1f}%-{px*100:.1f}%-{p2*100:.1f}%) | "
+                f"O2.5={pred_v3['p_v3_ou25'][0]*100:.1f}% | XI={pred_v3['xi_matched']}"
+            )
+        elif engine == "v2" and v2_state_engine is not None:
             lconf = LEAGUE_CONFIG[lcode]
             total_games = 34 if lconf["teams"] <= 18 else 38
             v2_payload = v2_state_engine.build_match_payload(
@@ -1095,8 +1394,6 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
             kelly_frac_thr = 0.250
             max_cap_thr = 0.030
         else:
-            ou25_info = None
-            pred_v2 = None
             features = build_56_features(
                 home_elo=h_elo,
                 away_elo=a_elo,
@@ -1127,9 +1424,15 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
             kelly_frac_thr = 0.250
             max_cap_thr = 0.030
 
-        # Track 1: 1X2 Screening using BEST available ADM bookmaker odds (line-shopping)
         odds_map = {"1": q1, "X": qx, "2": q2}
         avg_odds_map = {"1": avg_q1, "X": avg_qx, "2": avg_q2}
+        adm_odds_map = {"1": adm_q1, "X": adm_qx, "2": adm_q2}
+        sharp_map = {"1": sharp_3[0], "X": sharp_3[1], "2": sharp_3[2]}
+        bfe_map = {
+            "1": bfe_net_3[0] if bfe_net_3 else None,
+            "X": bfe_net_3[1] if bfe_net_3 else None,
+            "2": bfe_net_3[2] if bfe_net_3 else None,
+        }
         probs_map = {"1": p1, "X": px, "2": p2}
         raw_probs_map = {
             "1": raw_v2_p["1"] / 100.0,
@@ -1137,60 +1440,108 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
             "2": raw_v2_p["2"] / 100.0,
         }
 
-        # Pick at most the highest-EV actionable selection per match
         best_match_sel = None
         best_match_dec = None
+        best_match_bf = None
         match_trap_reason = ""
-        for sel in ["1", "X", "2"]:
-            odd = odds_map[sel]
-            if engine == "v2":
-                # Defensive-only injury policy: unbacktested FotMob injury_logit_shift
-                # can ONLY reduce probability / block traps — NEVER inflate EV above pure OOS-calibrated v2.2
-                # nor invent bets where raw v2.2 is outside [min_ev_thr, max_ev_thr).
-                raw_ev = (raw_probs_map[sel] * odd) - 1.0
-                if not (min_ev_thr <= raw_ev < max_ev_thr):
-                    continue
-                prob = min(raw_probs_map[sel], probs_map[sel])
-            else:
-                prob = probs_map[sel]
-            dec = calculate_quarter_kelly(
-                prob=prob,
-                bookmaker_odds=odd,
-                bankroll=current_bankroll,
-                min_ev=min_ev_thr,
-                min_odds=min_odds_thr,
-                max_odds=max_odds_thr,
-                max_cap=max_cap_thr,
-                max_ev=max_ev_thr,
-                kelly_fraction=kelly_frac_thr,
-            )
-            if dec["actionable"]:
+        used_match_frac = 0.0
+
+        if engine == "v3" and pred_v3 is not None and v3_engine is not None:
+            # --- DeepPitch v3 Track 1: 1X2 + Layer 5 Buttafuori (pred >= -0.5%, Q-Kelly cap 2.0%) ---
+            evs_1x2 = [probs_map[s] * odds_map[s] - 1.0 for s in ("1", "X", "2")]
+            best_k = int(max(range(3), key=lambda k: evs_1x2[k]))
+            sel_cand = ("1", "X", "2")[best_k]
+            odd_cand = odds_map[sel_cand]
+            ev_cand = evs_1x2[best_k]
+            if (
+                PORTFOLIO_CFG["ev_min"] <= ev_cand <= PORTFOLIO_CFG["ev_max"]
+                and PORTFOLIO_CFG["odds_min"] <= odd_cand <= PORTFOLIO_CFG["odds_max"]
+            ):
+                bf_1x2 = v3_engine.score_buttafuori_1x2(pred_v3, (q1, qx, q2), best_k)
+                if not bf_1x2["passed"]:
+                    buttafuori_blocked += 1
+                    match_trap_reason = f"Buttafuori 1X2 {bf_1x2['score']*100:+.2f}% < {bf_1x2['threshold']*100:+.1f}%"
+                    print(
+                        f"  [BUTTAFUORI BLOCKED 1X2] {sel_cand} @ {odd_cand:.2f} (EV +{ev_cand*100:.2f}%) "
+                        f"-> score={bf_1x2['score']*100:+.2f}% (vig={bf_1x2['vig']*100:.2f}%, pl_sh={bf_1x2['player_shift']*100:+.2f}%)"
+                    )
+                else:
+                    dec = calculate_quarter_kelly(
+                        prob=probs_map[sel_cand],
+                        bookmaker_odds=odd_cand,
+                        bankroll=current_bankroll,
+                        min_ev=PORTFOLIO_CFG["ev_min"],
+                        min_odds=PORTFOLIO_CFG["odds_min"],
+                        max_odds=PORTFOLIO_CFG["odds_max"],
+                        max_cap=PORTFOLIO_CFG["cap_1x2"],
+                        max_ev=PORTFOLIO_CFG["ev_max"] + 1e-6,
+                        kelly_fraction=PORTFOLIO_CFG["kelly_1x2"],
+                    )
+                    if dec["actionable"]:
+                        best_match_sel = sel_cand
+                        best_match_dec = dec
+                        best_match_bf = bf_1x2
+                        used_match_frac = dec["applied_fraction_perc"] / 100.0
+        else:
+            # Legacy v2 / v1 1X2 selection
+            for sel in ["1", "X", "2"]:
+                odd = odds_map[sel]
                 if engine == "v2":
-                    blocked, trap_msg = check_injury_trap_guard(sel, injury_report)
-                    if blocked:
-                        traps_blocked += 1
-                        match_trap_reason = trap_msg
-                        print(f"  [INJURY TRAP BLOCKED] {sel} @ {odd:.2f} (EV +{dec['ev_perc']:.2f}%) -> {trap_msg}")
+                    raw_ev = (raw_probs_map[sel] * odd) - 1.0
+                    if not (min_ev_thr <= raw_ev < max_ev_thr):
                         continue
-                if best_match_dec is None or dec["ev_perc"] > best_match_dec["ev_perc"]:
-                    best_match_sel = sel
-                    best_match_dec = dec
+                    prob = min(raw_probs_map[sel], probs_map[sel])
+                else:
+                    prob = probs_map[sel]
+                dec = calculate_quarter_kelly(
+                    prob=prob,
+                    bookmaker_odds=odd,
+                    bankroll=current_bankroll,
+                    min_ev=min_ev_thr,
+                    min_odds=min_odds_thr,
+                    max_odds=max_odds_thr,
+                    max_cap=max_cap_thr,
+                    max_ev=max_ev_thr,
+                    kelly_fraction=kelly_frac_thr,
+                )
+                if dec["actionable"]:
+                    if engine == "v2":
+                        blocked, trap_msg = check_injury_trap_guard(sel, injury_report)
+                        if blocked:
+                            traps_blocked += 1
+                            match_trap_reason = trap_msg
+                            print(f"  [INJURY TRAP BLOCKED] {sel} @ {odd:.2f} (EV +{dec['ev_perc']:.2f}%) -> {trap_msg}")
+                            continue
+                    if best_match_dec is None or dec["ev_perc"] > best_match_dec["ev_perc"]:
+                        best_match_sel = sel
+                        best_match_dec = dec
 
         if best_match_sel is not None and best_match_dec is not None:
             sel = best_match_sel
             odd = odds_map[sel]
             books_str = ", ".join(best_books.get(sel, []))
+            adm_books_str = ", ".join(adm_books.get(sel, []))
+            vig_1x2_perc = ((1.0 / q1) + (1.0 / qx) + (1.0 / q2) - 1.0) * 100.0
+            bf_val = best_match_bf["score"] if best_match_bf is not None else None
+            bf_tag = f" | BF={bf_val*100:+.2f}%" if bf_val is not None else ""
             qualified_1x2_bets.append({
                 "date": t_str[:10],
                 "league": lcode,
                 "match": title,
                 "selection": sel,
+                "lineup_type": v3_lineup["lineup_type"],
                 "bookmaker_odds": odd,
                 "avg_odds": avg_odds_map[sel],
+                "adm_best_odds": adm_odds_map[sel],
+                "adm_book": adm_books_str,
+                "bfe_net_odds": bfe_map[sel],
+                "sharp_odds": sharp_map[sel],
                 "best_bookmakers": books_str,
                 "fair_odds": best_match_dec["fair_odds"],
                 "model_prob": best_match_dec["prob_perc"],
+                "match_vig_perc": vig_1x2_perc,
                 "ev_perc": best_match_dec["ev_perc"],
+                "buttafuori_score": bf_val,
                 "stake_eur": best_match_dec["stake_eur"],
                 "applied_fraction": best_match_dec["applied_fraction_perc"],
                 "injury_note": (
@@ -1200,7 +1551,7 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
             })
             print(
                 f"  >>> [VALUE 1X2 {engine.upper()}] {sel} @ {odd:.2f} [{books_str}] (Media: {avg_odds_map[sel]:.2f}) "
-                f"| P={best_match_dec['prob_perc']:.1f}% | EV: +{best_match_dec['ev_perc']:.2f}% | Stake: EUR {best_match_dec['stake_eur']:.2f}"
+                f"| P={best_match_dec['prob_perc']:.1f}% | EV: +{best_match_dec['ev_perc']:.2f}%{bf_tag} | Stake: EUR {best_match_dec['stake_eur']:.2f}"
             )
 
         audit_rows.append({
@@ -1214,7 +1565,7 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
             "p_v2_1": raw_v2_p["1"], "p_v2_x": raw_v2_p["X"], "p_v2_2": raw_v2_p["2"],
             "p_adj_1": round(p1 * 100.0, 2), "p_adj_x": round(px * 100.0, 2), "p_adj_2": round(p2 * 100.0, 2),
             "p_shin_1": shin_mkt_p["1"], "p_shin_x": shin_mkt_p["X"], "p_shin_2": shin_mkt_p["2"],
-            "lineup_type": injury_report["lineup_type"],
+            "lineup_type": v3_lineup["lineup_type"],
             "home_fresh_out": h_inj["fresh_missing_count"],
             "away_fresh_out": a_inj["fresh_missing_count"],
             "injury_logit_shift": injury_report["net_logit_shift_home"],
@@ -1225,8 +1576,88 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
             "trap_blocked_reason": match_trap_reason,
         })
 
-        # Track 2 (v2.2 Official): Over / Under 2.5 Goals (EV in [2.5%, 8.0%), Quarter-Kelly 3% cap, 11 ADM bookmakers)
-        if engine == "v2" and pred_v2 is not None and ou25_info is not None and "Over_Under_25" in pred_v2:
+        # Track 2: Over / Under 2.5 Goals
+        if engine == "v3" and pred_v3 is not None and v3_engine is not None and ou25_info is not None:
+            p_over, p_under = pred_v3["p_v3_ou25"]
+            q_over, q_under = ou25_info["best"]
+            avg_qo, avg_qu = ou25_info["avg"]
+            adm_qo, adm_qu = ou25_info.get("adm_best", (q_over, q_under))
+            ou_books = ou25_info["books"]
+            ou_adm_books = ou25_info.get("adm_books", ou_books)
+            ou_bfe = ou25_info.get("bfe_net")
+            ou_sharp = ou25_info.get("sharp", (q_over, q_under))
+
+            ev_o = p_over * q_over - 1.0
+            ev_u = p_under * q_under - 1.0
+            if ev_o >= ev_u:
+                ou_sel, is_o, p_ou, q_ou, avg_ou, adm_ou, sharp_ou, bfe_ou, ev_ou = (
+                    "Over 2.5", True, p_over, q_over, avg_qo, adm_qo, ou_sharp[0],
+                    ou_bfe[0] if ou_bfe else None, ev_o,
+                )
+            else:
+                ou_sel, is_o, p_ou, q_ou, avg_ou, adm_ou, sharp_ou, bfe_ou, ev_ou = (
+                    "Under 2.5", False, p_under, q_under, avg_qu, adm_qu, ou_sharp[1],
+                    ou_bfe[1] if ou_bfe else None, ev_u,
+                )
+
+            if (
+                PORTFOLIO_CFG["ev_min"] <= ev_ou <= PORTFOLIO_CFG["ev_max"]
+                and PORTFOLIO_CFG["odds_min"] <= q_ou <= PORTFOLIO_CFG["odds_max"]
+            ):
+                bf_ou = v3_engine.score_buttafuori_ou25(pred_v3, (q_over, q_under), is_o)
+                if not bf_ou["passed"]:
+                    buttafuori_blocked += 1
+                    print(
+                        f"  [BUTTAFUORI BLOCKED O/U] {ou_sel} @ {q_ou:.2f} (EV +{ev_ou*100:.2f}%) "
+                        f"-> score={bf_ou['score']*100:+.2f}% (thr={bf_ou['threshold']*100:+.1f}%)"
+                    )
+                else:
+                    rem_cap = max(0.0, PORTFOLIO_CFG["match_cap"] - used_match_frac)
+                    eff_cap = min(PORTFOLIO_CFG["cap_ou25"], rem_cap)
+                    if eff_cap >= 0.002:
+                        dec_ou = calculate_quarter_kelly(
+                            prob=p_ou,
+                            bookmaker_odds=q_ou,
+                            bankroll=current_bankroll,
+                            min_ev=PORTFOLIO_CFG["ev_min"],
+                            min_odds=PORTFOLIO_CFG["odds_min"],
+                            max_odds=PORTFOLIO_CFG["odds_max"],
+                            max_cap=eff_cap,
+                            max_ev=PORTFOLIO_CFG["ev_max"] + 1e-6,
+                            kelly_fraction=PORTFOLIO_CFG["kelly_ou25"],
+                        )
+                        if dec_ou["actionable"]:
+                            ou_books_str = ", ".join(ou_books.get(ou_sel, []))
+                            ou_adm_str = ", ".join(ou_adm_books.get(ou_sel, []))
+                            vig_ou_perc = ((1.0 / q_over) + (1.0 / q_under) - 1.0) * 100.0
+                            qualified_ou25_bets.append({
+                                "date": t_str[:10],
+                                "league": lcode,
+                                "match": title,
+                                "selection": ou_sel,
+                                "lineup_type": v3_lineup["lineup_type"],
+                                "bookmaker_odds": q_ou,
+                                "avg_odds": avg_ou,
+                                "adm_best_odds": adm_ou,
+                                "adm_book": ou_adm_str,
+                                "bfe_net_odds": bfe_ou,
+                                "sharp_odds": sharp_ou,
+                                "best_bookmakers": ou_books_str,
+                                "fair_odds": dec_ou["fair_odds"],
+                                "model_prob": dec_ou["prob_perc"],
+                                "match_vig_perc": vig_ou_perc,
+                                "ev_perc": dec_ou["ev_perc"],
+                                "buttafuori_score": bf_ou["score"],
+                                "stake_eur": dec_ou["stake_eur"],
+                                "applied_fraction": dec_ou["applied_fraction_perc"],
+                                "injury_note": "",
+                            })
+                            print(
+                                f"  >>> [VALUE O/U 2.5 V3] {ou_sel} @ {q_ou:.2f} [{ou_books_str}] "
+                                f"(Media: {avg_ou:.2f}) | P={dec_ou['prob_perc']:.1f}% | "
+                                f"EV: +{dec_ou['ev_perc']:.2f}% | BF={bf_ou['score']*100:+.2f}% | Stake: EUR {dec_ou['stake_eur']:.2f}"
+                            )
+        elif engine == "v2" and pred_v2 is not None and ou25_info is not None and "Over_Under_25" in pred_v2:
             p_over, p_under = pred_v2["Over_Under_25"]["Probs_Float"]
             q_over, q_under = ou25_info["best"]
             avg_qo, avg_qu = ou25_info["avg"]
@@ -1308,58 +1739,87 @@ def run_matchday_scan(mode: str = "auto", publish: bool = False, engine: str = "
     qualified_ou25_bets.sort(key=lambda x: -x['ev_perc'])
     qualified_dnb_bets.sort(key=lambda x: -x['ev_perc'])
 
-    if engine == "v2" and audit_rows:
+    if (not dry_run) and engine in ("v2", "v3") and audit_rows:
         append_v2_audit_rows(audit_rows)
 
     print("\n==========================================================================")
-    if engine == "v2":
+    if engine == "v3":
+        hdr_eng = "V3"
+        ev_lbl = "Buttafuori >= -0.5%, EV 2.5%-12%"
+        ou_lbl = "Buttafuori >= 0.0%, EV 2.5%-12%"
+    elif engine == "v2":
         hdr_eng = "V2.2"
         ev_lbl = "EV in [2.5%, 6.0%)"
+        ou_lbl = "EV in [2.5%, 8.0%)"
     else:
         hdr_eng = engine.upper()
         ev_lbl = "EV >= +5.0%"
-    print(f"              RIEPILOGO SCANSIONE UFFICIALE ({hdr_eng})")
+        ou_lbl = "n/a"
+    print(f"              RIEPILOGO SCANSIONE UFFICIALE ({hdr_eng} | {mode_tag})")
     print("==========================================================================")
     print(f"[*] Incontri con Quote Verificate Analizzati: {len(target_fixtures) - skipped_no_odds}")
     print(f"[*] Incontri Senza Quote (Saltati per Sicurezza): {skipped_no_odds}")
-    print(f"[*] Trappole Infortuni/Turnover Bloccate: {traps_blocked}")
+    if engine == "v3":
+        print(f"[*] Candidati Bloccati dal Buttafuori (Layer 5): {buttafuori_blocked}")
+    else:
+        print(f"[*] Trappole Infortuni/Turnover Bloccate: {traps_blocked}")
     print(f"[*] Selezioni Ufficiali 1X2 Qualificate ({ev_lbl}): {len(qualified_1x2_bets)}")
-    print(f"[*] Selezioni Ufficiali Over/Under 2.5 Qualificate (EV in [2.5%, 8.0%)): {len(qualified_ou25_bets)}")
+    print(f"[*] Selezioni Ufficiali Over/Under 2.5 Qualificate ({ou_lbl}): {len(qualified_ou25_bets)}")
     print(f"[*] Selezioni Shadow DNB Qualificate: {len(qualified_dnb_bets)}")
 
     all_official_bets = qualified_1x2_bets + qualified_ou25_bets
 
-    # Sanity Anomaly Guard
     if len(all_official_bets) > 25:
         print("\n[ALERT] Rilevato volume anomalo di selezioni (> 25). Controllo di sicurezza attivato.")
 
     res = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "engine": engine,
+        "t45m": t45m,
+        "dry_run": dry_run,
         "current_bankroll": current_bankroll,
         "evaluated_fixtures": len(target_fixtures) - skipped_no_odds,
         "skipped_no_odds": skipped_no_odds,
-        "traps_blocked": traps_blocked,
+        "traps_blocked": buttafuori_blocked if engine == "v3" else traps_blocked,
         "qualified_1x2_bets": qualified_1x2_bets,
         "qualified_ou25_bets": qualified_ou25_bets,
         "qualified_dnb_bets": qualified_dnb_bets
     }
 
-    if publish:
+    if publish and not dry_run:
         print("\n==========================================================================")
         print("          PUBBLICAZIONE AUTOMATICA & SINCRONIZZAZIONE (--publish)")
         print("==========================================================================")
-        newly_added = append_bets_to_tracking(all_official_bets, TRACKING_CSV)
+        target_csv = TRACKING_T45M_CSV if t45m else TRACKING_CSV
+        newly_added = append_bets_to_tracking(all_official_bets, target_csv)
+        pushed_files = [target_csv]
+        if (not t45m) and engine == "v3" and all_official_bets:
+            added_bench = append_bets_to_benchmark_v3(all_official_bets, BENCHMARK_V3_CSV)
+            if added_bench > 0:
+                pushed_files.append(BENCHMARK_V3_CSV)
         if newly_added:
-            git_commit_and_push(TRACKING_CSV, len(newly_added))
-        send_telegram_scan_digest(newly_added, current_bankroll, res)
+            git_commit_and_push(pushed_files, len(newly_added))
+        if not t45m or newly_added:
+            send_telegram_scan_digest(newly_added, current_bankroll, res)
+    elif dry_run:
+        print("\n[DRY RUN] Nessun file CSV modificato, nessun push GitHub, nessuna notifica Telegram.")
 
     return res
 
+
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="Deep Pitch Pre-Match Value Scanner")
-    parser.add_argument("--publish", action="store_true", help="Append new qualified picks to tracking CSV, push to GitHub and send Telegram digest")
-    parser.add_argument("--engine", choices=["v2", "v1"], default="v2", help="Prediction engine version (default: v2)")
+    parser = argparse.ArgumentParser(description="DeepPitch v3 Pre-Match Value Scanner")
+    parser.add_argument("--publish", action="store_true", help="Append new qualified picks to tracking & benchmark CSVs, push to GitHub and send Telegram digest")
+    parser.add_argument("--engine", choices=["v3", "v2", "v1"], default="v3", help="Prediction engine version (default: v3)")
+    parser.add_argument("--t45m", action="store_true", help="Shadow mode: scan only matches 15-80m before kickoff with confirmed FotMob lineups -> tracking_t45m_2026_2027.csv")
+    parser.add_argument("--dry-run", action="store_true", help="Smoke test mode: never writes CSVs or pushes to GitHub")
+    parser.add_argument("--no-sync", action="store_true", help="Skip live 2026/27 incremental Kalman/FotMob sync before scan")
     args = parser.parse_args()
-    run_matchday_scan(publish=args.publish, engine=args.engine)
+    run_matchday_scan(
+        publish=args.publish,
+        engine=args.engine,
+        t45m=args.t45m,
+        dry_run=args.dry_run,
+        no_sync=args.no_sync,
+    )

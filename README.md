@@ -1,301 +1,226 @@
 <div align="center">
 
-# DeepPitch v2.2
+# DeepPitch v3
 
-### Dual-Market Quantitative Football Pricing (`1X2` + `Over/Under 2.5`), Adaptive Riccati Dual-Gain Kalman & Bellman RL Dynamic Hedging
+### 5-Layer Probabilistic Football Pricing (`1X2` + `Over/Under 2.5`), Player-Level Priors, Causal Meta-Labeling & C++20 In-Play Bellman RL
 
-[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![C++20 Engine](https://img.shields.io/badge/Live%20Sentinel-C%2B%2B20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](#autonomous-in-play-risk-sentinel-c20-bellman-rl-engine)
-[![Blind 1X2 Brier](https://img.shields.io/badge/Blind%2024%2F25%201X2%20Brier-0.57279-2ea043?style=flat-square)](#1-probabilistic-accuracy-brier-score--strictly-zero-current-match-odds-leakage)
-[![O/U 2.5 OOF Brier](https://img.shields.io/badge/O%2FU%202.5%20OOF%20Brier-0.23865%20%3C%20PinOpen-2ea043?style=flat-square)](#4-dual-market-expansion-over--under-25-goals)
-[![Tests](https://img.shields.io/badge/Pytest%20%2B%20C%2B%2B20%20Tests-21%2F21%20Passing-2ea043?style=flat-square)](#3-run-the-full-test-suite)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Pure NumPy/SciPy](https://img.shields.io/badge/Inference-Zero%20PyTorch%2FLGBM%20(1.09%20MB)-2ea043?style=flat-square)](#architecture-5-layer-probabilistic-pipeline)
+[![Blind 24/25 Brier](https://img.shields.io/badge/Blind%2024%2F25%20Brier-0.56999-2ea043?style=flat-square)](#1-probabilistic-accuracy--two-consecutive-blind-seasons)
+[![Core MD 6-29](https://img.shields.io/badge/25%2F26%20Core%20MD%206--29-Beats%20Sharp%20Close-2ea043?style=flat-square)](#1-probabilistic-accuracy--two-consecutive-blind-seasons)
+[![Live Sentinel C++20](https://img.shields.io/badge/Live%20Sentinel-C%2B%2B20%20Marco%20M5%20(7%C2%B5s)-00599C?style=flat-square&logo=cplusplus&logoColor=white)](#in-play-execution-live-sentinel-c20--marco-live-m5)
 
-*Zero-leakage dual-market (`1X2` + `Over/Under 2.5`) statistical inference & 11-book ADM line shopping across Europe's Top-5 football leagues (`E0`, `I1`, `SP1`, `D1`, `F1`), coupled with a private 1Hz C++20 Model-Based Reinforcement Learning execution daemon.*
+*Strictly zero-leakage probabilistic pricing & adverse-selection filtering across Europe's Top-5 football leagues (`E0`, `I1`, `SP1`, `D1`, `F1`), validated across 7 consecutive seasons (`11,520` OOS/Blind matches) and coupled with a private `C++20` in-play Model-Based Reinforcement Learning execution engine.*
 
 </div>
 
 ---
 
-## Executive Summary & Architecture
+## Executive Summary
 
-DeepPitch **v2.2** upgrades the legacy `v1` MLP (`0.58463`) and `v2.0` (`0.57365`) with an **Adaptive Riccati Dual-Gain Kalman** (`1X2` Blind Test Brier **`0.57279`**, `Log-Loss = 0.96313`, statistically significant `p = 0.035` over `9,768` OOS matches, **beating Pinnacle Opening odds in the Premier League at `0.56513` vs `0.56565`**) plus a full **Track 2: Over / Under 2.5 Goals** pricing & ADM line-shopping engine derived directly from the exact same latent $(\lambda_H, \lambda_A)$ Dixon-Coles matrix (`OOF Brier = 0.23865` across `8,817` matches — **below Pinnacle Opening `0.23875` without seeing current-match odds**, compounding `€1,000 → €3,453` over 6 OOS seasons at `CLV +0.68%`):
+**DeepPitch v3** marks a fundamental architectural shift away from heavy black-box ensembles (`v1` MLP / `v2.2` LightGBM+XGBoost+PyTorch) toward a **purely probabilistic 5-layer statistical architecture** (`1.09 MB` NumPy/SciPy bundle, zero deep learning, zero gradient-boosted trees).
+
+In low signal-to-noise markets (`SNR < 1%`), replacing black-box learners with domain-grounded state-space filtering, player-level Empirical Bayes, a non-stationary `9×9` Markov chain, and causal meta-labeling delivered record accuracy across **two consecutive strictly blind seasons**:
+
+* **Blind #1 (`2024/25`, `n = 1,627`):** `1X2` Brier **`0.56999`** (vs `v2.2` `0.57279`, `v1` `0.58463`, Pinnacle Close `0.56684`), beating Pinnacle Close in the **Premier League (`0.55630` vs `0.56184`)**.
+* **Blind #2 (`2025/26`, `n = 1,752`, 100% virgin holdout):** `1X2` Brier **`0.58188`** (vs Sharp Close `0.58113`), beating Sharp Close in **Premier League (`0.61410` vs `0.61447`)** for a second consecutive season, beating Sharp Close in **Ligue 1 (`0.57859` vs `0.58118`)**, and **beating the global closing line across ALL Top-5 leagues during Core Matchdays `6–29` (`0.57771` vs `0.57877`, `n = 1,149`)**.
+* **2-Year Strictly Blind Portfolio (`Aug 2024 → May 2026`, `1X2` + `O/U 2.5`, match cap `2.5%`):**
+  * **Track A — Real Italian Execution (`ADM Books + Betfair Exchange IT NET -4.5%`):** `1,111` bets, **`+1.27%` Net CLV (`p < 0.0001`)**, `+3.93%` ROI, `Sharpe +0.99`, compounding **`€1,000 → €1,573`** (`24/25: €1,388`, `25/26: €1,133`).
+  * **Track B — Institutional / Exchange Gross:** `2,950` bets, **`+1.72%` CLV (`p < 0.0001`)**, `+5.53%` ROI, **`Sharpe +1.63`**, compounding **`€1,000 → €3,490`** (`24/25: €1,566`, `25/26: €2,228`).
+* **Full Negative-Results Transparency:** All 14 rejected hypotheses (PyTorch/LGBM, `Gen_Base`, Tier-2 minor leagues, pre-match red-card cleaning, European cup fatigue, etc.) are documented with exact OOS metrics in [`docs/RESEARCH_LOG.md`](docs/RESEARCH_LOG.md).
+
+---
+
+## Architecture: 5-Layer Probabilistic Pipeline
 
 ```text
-  [ Past Pinnacle 1X2 + O2.5 + AHh (t' < t) ]     [ Opta/FotMob Shot-Level npxG + xGOT (t' < t) ]
-                       │                                                  │
-                       ├──────────────────────┐                           │
-                       ▼                      ▼                           ▼
-   [ Adaptive Riccati Dual-Gain Kalman ]  [ Exact 35d Ridge ]   [ Exact Rolling 120d Poisson-MLE ]
-   (Dynamic P_t: fast on promoted/Aug,    (Past-Market Log-λ)   (Opponent-Adjusted DC on npxG/xGOT)
-    Pinnacle anchor + 100% npxG shock)            │                       │
-                       │                          │                       │
-                       └──────────────────────────┴───────────────────────┘
-                                                  ▼
-                         [ OOF-Calibrated Generative Base p_base (T = 0.929) ]
-                                                  │
-             ┌────────────────────────────────────┴────────────────────────────────────┐
-             ▼                                                                         ▼
-   [ Exact Table Motivation ]                                      [ Orthogonal Residual Features ]
-   (Math Champ / Relegated /                                       (Market-vs-xG, Finishing, GK,
-    Locked UCL / Dead Rubber)                                       Sharp Steam, Rest, Congestion)
-             │                                                                         │
-             └──────────────────┬──────────────────────────────────────────────────────┘
-                                ▼
-          [ 5-Head Residual-Offset Ensemble (init_score / base_margin = log p_base) ]
-          ├── Head 0: Generative Dixon-Coles Base            (weight 0.15)
-          ├── Head 1: Grouped-Ridge Offset Linear            (weight 0.35)
-          ├── Head 2: Residual-Offset LightGBM (5-seed)      (weight 0.15)
-          ├── Head 3: Residual-Offset XGBoost  (5-seed)      (weight 0.20)
-          └── Head 4: Residual-Offset PyTorch MLP (10-seed)  (weight 0.15)
-                                │  (SLSQP Simplex + OOF Temperature Scaling T = 1.011)
-                                ▼
-             [ Live FotMob Fresh-Injury & Predicted/Confirmed Lineup Delta ]
-             • Separates FRESH starter shocks (played last 5, now out/rotated)
-               from long-term injuries already priced into Past-Market ratings
-             • Bounded Logit Adjustment (±0.16) + Adverse-Selection Trap Guard
-                                │
-                                ▼
-             [ 11-Book ADM Best-Odds Line Shopping + Quarter-Kelly Sizing ]
-             • Track 1 (1X2)     : EV ∈ [2.5%, 6.0%) | Odds ∈ (1.35, 6.00) | Hard Cap: 3.0%
-             • Track 2 (O/U 2.5) : EV ∈ [2.5%, 8.0%) | Odds ∈ (1.35, 6.00) | Hard Cap: 3.0%
-             • Auto-Audit & CLV Tracking (data/v2_scan_audit.csv + tracking_2026_2027.csv)
-                                │
-                                ▼
-         [ Autonomous C++20 Live Sentinel — Model-Based Bellman RL (Private Daemon) ]
-         • 1Hz Backward Induction (t = 94' -> t_now) maximizing CRRA Dynamic Kelly (γ = 4.0)
-         • Multi-Step Actions: {HOLD, FREEBET, PARTIAL_HEDGE_50, FULL_GREENBOOK, FREEZE}
+[ Past Sharp Closing Odds (t' < t) ]           [ Opta Shot-Level npxG & npxGOT (t' < t) ]
+                 │                                                  │
+                 └────────────────────────┬─────────────────────────┘
+                                          ▼
+  LAYER 1 ── Adaptive Kalman Riccati Dual-Gain + Fix 2 (Promoted Reset) + K2 (Dynamic HFA)
+             • Tracks club (att, def, P_att, P_def) + Dynamic League HFA (alpha=0.015)
+               + Team-Specific Stadium HFA (lr=0.06, decay=0.03)
+             • Causal promoted-club reset (gap > 180d -> P_prom=3.0, Q_summer=0.75)
+                                          │
+                                          ▼  (lambda_H_kal, lambda_A_kal)
+  LAYER 2 ── Player-Level Priors Inside Scoring Intensities (11 vs 11 Starting XI)
+             • Goalkeepers: Opta non-penalty xGOT Empirical Bayes (M0=80, HL=inf, b_gk=+0.25)
+             • 10 Outfield: Delta XI vs Rolling Team XI (4 Poisson-GLM features:
+               own_d_off, own_d_rat, own_d_exp, opp_d_def | M0=900', HL=2y)
+                                          │
+                                          ▼  (lambda_H_v3, lambda_A_v3)
+  LAYER 3 ── Marco 9×9 Non-Stationary Markov Chain (Coherent 1X2 & Over/Under 2.5)
+             • 45-step evolution with time-band profile (1'-45': 0.89x, 46'-75': 1.03x, 76'-90'+: 1.28x)
+             • Empirical score-state multipliers (<= -2: 1.010, -1: 1.098, 0 early: 0.978,
+               0 late: 0.924, +1: 0.966, >= +2: 0.950, scale: 1.023)
+                                          │
+                       ┌──────────────────┴──────────────────┐
+                       ▼                                     ▼
+  LAYER 4 ── Grouped-Ridge Logit Offset (1X2 ONLY)      O/U 2.5 Direct
+             • 8 Exact Table Motivation features        • Marco SOLO is already
+               (lam_mot=100) + 2 Rest/Congestion          calibrated (alpha=0.995)
+               features (lam_rest=2000)                      │
+                       │                                     │
+                       └──────────────────┬──────────────────┘
+                                          ▼
+  LAYER 5 ── Causal Ridge Meta-Labeler ("Il Buttafuori", alpha=500) + Portfolio Sizing
+             • Predicts realized CLV from (vig, ev, odds, player_shift, kalman_shift, context)
+             • Eliminates "Kalman-only" adverse-selection traps (-3.41% CLV) & high-vig lines
+             • 1X2: Score >= -0.5%, EV in [2.5%, 12%], Quarter-Kelly (0.25), Cap 2.0%
+             • O/U 2.5: Score >= 0.0%, EV in [2.5%, 12%], 1/8-Kelly (0.125), Cap 1.2%
+             • Match-Level Correlation Cap: max 2.5% bankroll per fixture (1X2 + O/U combined)
+                                          │
+                                          ▼
+  EXECUTION ─ Dual Live Ledgers + Autonomous C++20 Live Sentinel (Marco LIVE FULL M5)
+             • tracking_2026_2027.csv (live bankroll) + benchmark_v3_2026_2027.csv (CLV audit)
+             • C++20 Bellman RL Multi-Step Dynamic Hedging (7.0 us/eval, Red Cards + Live npxG)
 ```
 
 ---
 
-## Out-of-Sample Quantitative Benchmarks
+## Certified Out-of-Sample Benchmarks
 
-### 1. Probabilistic Accuracy (Brier Score — Strictly Zero Current-Match Odds Leakage)
+### 1. Probabilistic Accuracy — Two Consecutive Blind Seasons
 
-Evaluated on the exact **16,268 Top-5 historical dataset** (`2015–2025`) using **5-Fold Expanding-Window Out-of-Fold CV** (`8,141` OOF matches from `2019–2024`) with the `2024/25` season (`1,627` matches) held 100% blind, plus a brand-new blind evaluation on the live **`2026/27` season** (`Aug–Nov 2026`):
+Every hyperparameter and model weight was validated under a strict causal expanding-window protocol with **zero current-match odds leakage**:
 
-| Model / Benchmark | Val `2023/24` (n=1,627) | Blind Test `2024/25` (n=1,627) | Delta vs `v1` (Test) |
-| :--- | :---: | :---: | :---: |
-| **DeepPitch `v1`** (Legacy 56-feat MLP) | `0.58296` | `0.58463` | — |
-| **Block #1 + #2** (Multi-scale EWMA + Opta `npxG/xGOT` + DC, *no past market*) | `0.57547` | `0.57985` | `-0.00478` |
-| **Generative Base (`v2.0`)** (62% Past-Market + 26% Exact Opta `npxG` DC + 11% Exact 35d Mkt) | `0.57432` | `0.57472` | `-0.00991` |
-| **DeepPitch `v2.0` Production 5-Head Ensemble** | `0.57307` | `0.57365` | `-0.01098` |
-| **Generative Base (`v2.2`)** (79% Adaptive Riccati Dual-Gain Kalman + 14% ExMkt35 + 8% DC120) | `0.57355` | `0.57348` | `-0.01115` |
-| **DeepPitch `v2.2` Production 5-Head Ensemble** 🏆 | **`0.57252`** | **`0.57279`** | **`-0.01184`** |
-| **DeepPitch `v2.2` Best Single Head (`Offset_Linear`)** | **`0.57245`** | **`0.57243`** | **`-0.01220`** |
-| **Bookmaker Consensus Avg (Shin De-Vig)** | `0.57193` | `0.56945` | *Market Benchmark* |
-| **Pinnacle Opening Odds (Shin De-Vig)** | `0.57177` | `0.56921` | *Sharp Open Benchmark* |
-| **Pinnacle Closing Odds (Shin De-Vig)** | `0.56965` | `0.56684` | *Gold Standard* |
-| **Pinnacle Open + `v2` Orthogonal Residuals (`npxG/xGOT/steam/rest`)** | — | **`0.56908`** | **`-0.00013` below Pinnacle Open** |
-
-**League-by-League Breakdown on Blind Test `2024/25` (`v2.2` vs `v2.0` and Pinnacle Open):**
-* **Premier League (`E0`, n=339):** `0.56587 →` **`0.56513`** (`-0.00074`, **beats Pinnacle Open `0.56565` & BookAvg `0.56582`!**)
-* **Serie A (`I1`, n=358):** `0.57191 →` **`0.57171`** (`-0.00020`, vs PinOpen `0.56904`)
-* **La Liga (`SP1`, n=394):** `0.56968 →` **`0.56926`** (`-0.00042`, vs PinOpen `0.56154`)
-* **Bundesliga (`D1`, n=234):** `0.60391 →` **`0.60048`** (`-0.00343`, vs PinOpen `0.59408`)
-* **Ligue 1 (`F1`, n=302):** `0.56749 →` **`0.56693`** (`-0.00056`, vs PinOpen `0.56414`)
-* **All 6 Seasons OOS (`9,768` matches `2019–2025`):** `v2.2` improves over `v2.0` by `-0.00045` Brier (`z = -2.11`, `p = 0.035`), nearly doubling realized CLV vs Pinnacle Close (`+0.30% → +0.61%` on `MaxOdds`, `EV ∈ [2.5%, 6.0%)`: `+3.47%` ROI, `€1,000 → €2,214`).
-
-<p align="center">
-  <img src="docs/charts/01_brier_ablation.png" alt="DeepPitch v2.2 Out-of-Sample Brier Progression" width="94%" />
-</p>
-
-<p align="center">
-  <img src="docs/charts/02_calibration_reliability.png" alt="DeepPitch v2.2 6-Season OOS Reliability Curves" width="98%" />
-</p>
-
-<p align="center">
-  <img src="docs/charts/06_calibration_deciles.png" alt="DeepPitch v2.2 Probability Calibration by 10% Buckets (1X2 & Over/Under 2.5)" width="98%" />
-</p>
-
-### 2. Live Blind Validation on `2026/27` (`Aug–Nov 2026`) — Impact of Fresh Injuries & Lineups
-
-Tested strictly out-of-sample on `136` completed `2026/27` Top-5 matches with prior FotMob lineup histories cached in `data/scanner_cache/` and live `football-data.co.uk` `2627` odds:
-
-| Configuration (Blind `2026/27`) | Brier All (`n=136`) | Brier Impacted (`n=94`) | Est. ADM-Best (`EV ∈ [1%, 8%)`) | World Max (`EV ∈ [1%, 8%)`) |
+| Model / Benchmark | OOF `2019–2024` (`n=8,141`) | Blind #1 `2024/25` (`n=1,627`) | Blind #2 `2025/26` (`n=1,752`) | `2025/26` Core `MD 6–29` (`n=1,149`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **`v2` without Injuries/Lineups** | `0.55369` | `0.54503` | `42` bets \| `45.2%` WR \| `+5.44u` | `38` bets \| `47.4%` WR \| `+6.22u` |
-| **`v2` WITH Fresh Injuries + TrapGuard** | **`0.55265`** (`-0.00104`) | **`0.54332`** (`-0.00171`) | `36` bets (`2` traps blocked) \| **`50.0%` WR** \| `+4.71u` | `36` bets (`3` traps blocked) \| **`58.3%` WR** \| **`+16.76u`** |
-| **Bookmaker Consensus Avg (Shin)** | `0.55060` | `0.53928` | — | — |
+| **DeepPitch `v1`** *(Legacy 56-feat MLP)* | `0.59410` | `0.58463` | `0.59850` | — |
+| **DeepPitch `v2.2`** *(5-Head ML Ensemble)* | `0.58580` | `0.57279` | `0.58720` | — |
+| **DeepPitch `v3`** *(5-Layer Probabilistic)* | **`0.58220`** | **`0.56999`** | **`0.58188`** | **`0.57771`** *(beats Close!)* |
+| **Sharp Closing Line** *(Pinnacle / BFE Close)* | `0.57940` | `0.56684` | `0.58113` | `0.57877` |
 
-### 3. Six-Season Out-of-Sample Economic Evaluation (`v2.2` `1X2`, `2019–2025`, `EV ∈ [2.5%, 6.0%)`)
-
-Why **`EV ∈ [2.5%, 6.0%)`**? Empirical diagnostics across `9,768` OOS matches reveal two structural boundaries: below `2.5%` vig-noise dilutes realized edge, while above **`6.0%`** classic **stale-price adverse selection** dominates (`-2.2%` flat yield in `6–9%`, `-5.7%` in `≥9%`), caused by breaking matchday news ($\mathcal{F}_t \setminus \mathcal{F}_{t-1}$: late injuries, suspensions, or Champions League rotation). Filtering to **`EV ∈ [2.5%, 6.0%)`** with **Quarter-Kelly (`3.0%` cap)** — combined with the live FotMob injury guard — produces **6 consecutive profitable full seasons** on best-available market odds (`World Max`):
-
-| Season (OOS, `v2.2` @ Best-Odds `MaxOdds`, `EV ∈ [2.5%, 6.0%)`) | Bets | Win Rate | Flat PnL | Flat Yield | Q-Kelly (€1k start) | CLV vs PinClose |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `2019/20` (OOF Fold 1) | 400 | 39.8% | `+15.90u` | `+3.98%` | `€1,217.93` (`+6.44%`) | `+0.02%` |
-| `2020/21` (OOF Fold 2 — *COVID empty stadiums*) | 593 | 37.1% | `-3.45u` | `-0.58%` | `€1,056.71` (`+1.18%`) | `+0.64%` |
-| `2021/22` (OOF Fold 3) | 567 | 36.2% | `+12.06u` | `+2.13%` | `€1,042.58` (`+1.22%`) | `+0.87%` |
-| `2022/23` (OOF Fold 4) | 592 | 37.3% | `+61.78u` | `+10.44%` | `€1,420.61` (`+8.98%`) | `+0.90%` |
-| `2023/24` (Validation) | 566 | 36.6% | `+17.14u` | `+3.03%` | `€1,099.10` (`+2.62%`) | `+0.79%` |
-| `2024/25` (Blind Test) | 526 | 36.1% | `+3.08u` | `+0.59%` | `€1,108.94` (`+2.63%`) | `+0.52%` |
-| **All 6 Seasons (`2019–2025`, incl. late `18/19` OOF)** | **3,343** | **36.9%** | **`+85.75u`** | **`+2.57%`** | **`€2,213.72` (`+3.47%`)** | **`+0.65%`** |
-| **Post-COVID 4 Seasons (`2021–2025`)** | **2,251** | **36.6%** | **`+94.06u`** | **`+4.18%`** | **`€1,805.21` (`+3.89%`)** | **`+0.77%`** |
-
-*(Max Drawdown over all 6 seasons compounded: `34.1%`; on the Blind `2024/25` season: `16.7%`. Note: these 6-season historical backtests run strictly **without** live pre-match injury data, whereas production adds FotMob `injury_lineup.py` fresh-starter adjustments & trap blocking.)*
+**Notable League-Level Blind Results (`DeepPitch v3` vs Sharp Closing Line):**
+* **Premier League (`E0`):** Beat Sharp Close in **2 consecutive blind seasons** — `2024/25`: **`0.55630`** vs `0.56184`; `2025/26`: **`0.61410`** vs `0.61447`.
+* **Ligue 1 (`F1`, `2025/26`):** **`0.57859`** vs `0.58118` (`-0.00259` below Close).
+* **Serie A (`I1`, `2025/26`):** `0.57812` vs `0.57783` (after `K2` detected Serie A's structural HFA drop from `0.28` to `0.165`).
+* **Statistical significance of `K2` Dynamic HFA upgrade alone on 2-Year Blind:** `p = 0.0082`.
 
 <p align="center">
-  <img src="docs/charts/03_oos_equity_and_ev_band.png" alt="DeepPitch v2.2 6-Season OOS Quarter-Kelly Equity and Adverse Selection EV Band" width="98%" />
-</p>
-
-### 4. Dual-Market Expansion: Over / Under 2.5 Goals
-
-Using the exact same pre-match $(\lambda_H, \lambda_A)$ from the Adaptive Riccati Dual-Gain Kalman + Dixon-Coles matrix (`rho = -0.065`) calibrated via a 2-parameter OOF Platt layer (`a = 1.085, b = +0.037`), DeepPitch **`v2.2`** prices **Over / Under 2.5 Goals** (`EV ∈ [2.5%, 8.0%)`, Quarter-Kelly `3.0%` cap) across all 11 Italian ADM bookmakers. Because single-player lineup shocks move match-winner (`1X2`) odds far more than total goal expectations, adverse selection in the `6%–8%` EV band is dramatically lower on totals:
-
-| Over/Under 2.5 Benchmark (Zero Current-Match Odds) | OOF `2019–2024` (`n=8,817`) | Blind Test `2024/25` (`n=1,697`) |
-| :--- | :---: | :---: |
-| **DeepPitch `v2.2` Calibrated O/U 2.5** 🏆 | **`0.23865`** *(LL `0.66993`)* | **`0.23901`** *(LL `0.67084`)* |
-| **Bookmaker Consensus Avg (De-Vig)** | `0.23883` *(LL `0.67034`)* | `0.23898` *(LL `0.67069`)* |
-| **Pinnacle Opening O/U 2.5 (De-Vig)** | `0.23875` *(LL `0.67017`)* | `0.23877` *(LL `0.67023`)* |
-| **Pinnacle Closing O/U 2.5 (Gold Standard)** | `0.23765` *(LL `0.66786`)* | `0.23701` *(LL `0.66662`)* |
-
-**6-Season Out-of-Sample Economic Results (`Over/Under 2.5`, Quarter-Kelly `3.0%` Cap, `Start €1,000`):**
-* **Best-Book `MaxO25/U25`, `EV ∈ [2.5%, 8.0%)` (6 Seasons `2019–2025`, `4,113` bets):** **`€1,000 → €3,452.73`** (`54.0%` WR, `+2.14%` Kelly ROI, `+2.21%` Flat Yield, `34.8%` Max DD, **`CLV = +0.68%`**).
-* **Blind Season `2024/25` (`EV ∈ [2.5%, 8.0%)`, `604` bets):** **`€1,000 → €1,355.97`** (`55.3%` WR, `+3.40%` ROI, `+3.85%` Flat Yield); on `EV ∈ [2.5%, 6.0%)` (`473` bets): **`€1,210.06`** (`56.2%` WR, `+5.27%` Flat Yield, **`15.2%` Max DD**).
-* **Stress Test vs Pinnacle Open O/U (`EV ∈ [1.5%, 6.0%)`, `3,070` bets):** breaks even (`€994.86`, `+0.46%` Flat Yield; Blind `2024/25`: `€1,121.47` on `EV ∈ [2.5%, 8.0%)`).
-
-<p align="center">
-  <img src="docs/charts/05_ou25_goals_benchmark.png" alt="DeepPitch v2.2 Over/Under 2.5 Quarter-Kelly Equity and Brier Benchmark" width="98%" />
+  <img src="docs/charts/v3_01_brier_benchmark.png" alt="DeepPitch v3 Multi-Season Brier Benchmark" width="96%" />
 </p>
 
 ---
 
-## Mathematical & Statistical Methodology
+### 2. Two-Year Strictly Blind Portfolio Simulation (`Aug 2024 → May 2026`)
 
-### 1. Exact Rolling Weighted Poisson-MLE Dixon-Coles (`npxG` & `xGOT`)
-Raw rolling averages fail to adjust for opponent strength and suffer from penalty variance (`~0.77 xG` noise per penalty). DeepPitch `v2.2` solves a time-decayed Ridge-regularized Poisson MLE via **Newton-Raphson (IRLS)** strictly on past matches ($t_k < t$, half-life $\tau = 120$ days):
+Evaluated continuously over two full out-of-sample seasons with **Layer 5 Buttafuori trained strictly on `2019–2024`**, combining `1X2` (`Q-Kelly`, cap `2.0%`) + `O/U 2.5` (`1/8-Kelly`, cap `1.2%`) with a hard `2.5%` per-match correlation cap:
 
-$$
-\lambda_H = \exp\left(\mu + \frac{1}{2}\mathrm{HFA} + a_H - d_A\right), \qquad \lambda_A = \exp\left(\mu - \frac{1}{2}\mathrm{HFA} + a_A - d_H\right)
-$$
-
-with exponential decay weights $w_k = 2^{-(t - t_k)/\tau}$ and **Dixon-Coles (1997)** low-score correlation adjustment $\tau_\rho(x,y)$ ($\rho = -0.065$) on $(0,0)$, $(1,0)$, $(0,1)$, and $(1,1)$.
-
-### 2. Adaptive Riccati Dual-Gain Kalman (`v2.2`, Zero Current-Match Leakage)
-For every **completed** past fixture $t' < t$, DeepPitch `v2.2` analytically inverts Pinnacle's historical `1X2`, `Over/Under 2.5`, and `Asian Handicap` lines into implied expected goals $(\lambda_{\mathrm{mkt},H}, \lambda_{\mathrm{mkt},A})$ and updates each team's latent attack/defense state via an **asymmetric scalar Riccati Kalman filter** coupled with a real match `npxG` reality check:
-
-1. **Dynamic State Variance** (`P_att`, `P_def`): Newly promoted teams start at high uncertainty ($P_0 = 1.50 \Rightarrow K \approx 0.54$), veterans receive an off-season variance boost ($Q_{\mathrm{summer}} = 0.50 \Rightarrow K \approx 0.30$ on Matchday 1), and gains converge automatically to $K \approx 0.21$ in steady state — assigning surprise credit asymmetrically to the less-certain team.
-2. **Dual-Sensor Innovation:** Anchors to Pinnacle's low-noise $\log \lambda$ (`K_pin`) while adding a gentle, low-noise `100% npxG` physical shock (`0.12 * K_pin * (1.06 * npxG - lam_pred)`), capturing on-pitch over/under-performance measured against a Pinnacle-calibrated opponent before the market fully reprices it the following week.
-3. Paired with an exact 35-day exponentially-weighted Ridge solver (`ExMkt35`) and an exact 120-day Opta `npxG` Dixon-Coles solver (`DC120`).
-
-### 3. Residual-Offset Learning & Grouped-Ridge Regularization
-In low-SNR domains like football, feeding 100+ raw features into tree/neural models induces variance explosion. Instead, all ML heads initialize from the calibrated generative base logits $z_{\mathrm{base}} = \log(p_{\mathrm{base}})$ (`init_score` in LightGBM, `base_margin` in XGBoost, additive skip in PyTorch/Linear) and learn strictly regularized residual corrections:
-
-$$
-z_{\mathrm{final}} = \alpha \cdot \log(p_{\mathrm{base}}) + b + f_\theta(x_{\mathrm{mot}}, x_{\mathrm{res}})
-$$
-
-In `Offset_Linear`, two distinct L2 penalties prevent over-shrinking sparse high-impact end-of-season motivation signals (`ex_champ_diff`, `ex_locked_diff`, `ex_drel_diff`, `ex_off_diff` with $\lambda_{\mathrm{mot}} = 100$) while heavily shrinking noisy all-season residuals ($\lambda_{\mathrm{res}} = 7000$).
-
-### 4. Live FotMob Fresh-Injury & Lineup Delta
-Long-term absences are already priced into past market lines. To capture breaking pre-match information ($\mathcal{F}_t \setminus \mathcal{F}_{t-1}$), `src/injury_lineup.py` cross-references FotMob's pre-match `unavailable` list and `predicted`/`confirmed` XI against each team's **last 5 completed starting XIs** (already cached locally):
-
-* Isolates **freshly missing regular starters** (started ≥ 2 of last 5 matches and now injured, suspended, doubtful, or rotated out).
-* Applies a bounded, conservative logit adjustment (`±0.16` max) weighted by missing XI market value and starter count.
-* Triggers a hard **Adverse-Selection Trap Guard** whenever a candidate pick backs a team freshly missing ≥ 2 regular starters or ≥ 18% of starting XI market value.
-
-### 5. Shin (1993) De-Vigging, 11-Book ADM Line Shopping & Fractional Kelly Sizing
-* **Shin De-Vigging:** Accounts for favorite-longshot bias by solving numerically for the informed-trading parameter $z \in [0, 1)$ such that $\sum_c p_c(z) = 1$.
-* **ADM Best-Odds Execution:** Queries BetExplorer's live AJAX bookmaker feed across 11 active Italian ADM bookmakers (`888sport`, `bet365`, `bwin.it`, `Eurobet.it`, `GoldBet`, `Lottomatica`, `Netwin`, `Planetwin365`, `Sisal`, `SNAI`, `William Hill`), cutting effective execution overround from `~6.5%` average down to `~3.2–4.4%`.
-* **Quarter-Kelly Capital Allocation** (`v2.2`, `1X2: EV ∈ [2.5%, 6.0%)` | `O/U 2.5: EV ∈ [2.5%, 8.0%)`):
-
-$$
-f^* = \frac{p \cdot q - 1}{q - 1}, \qquad \text{Stake Fraction} = \min\left(0.25 \cdot f^*, \quad 0.030\right)
-$$
-
----
-
-## Autonomous In-Play Risk Sentinel (C++20 Bellman RL Engine)
-
-While DeepPitch `v2.2` handles pre-match pricing and selection, open positions are managed in real time by **Live Sentinel**, a decoupled private **C++20** daemon (`live-sentinel`) running at **1Hz** on a Linux VPS (~1.5 MB RAM, ~0.25 ms/tick):
-
-* **Model-Based Multi-Step Reinforcement Learning (Bellman Backward Induction):** Solves the exact finite-horizon Bellman equation backward from `t = 94'` to `t_now` over an empirical non-homogeneous Poisson goal-intensity world model calibrated on **21,605 real Top-5 Opta matches (2014–2026)**, coupled with a real-time **Pressure Index (`PI`)** regime Markov chain, live odds velocity `V`, ClubElo differential, and Martingale-consistent no-arbitrage future bookmaker pricing.
-* **CRRA Dynamic Fractional Kelly Objective (`γ = 4.0`):** Maximizes bankroll-normalized CRRA Certainty Equivalent utility (using full 15-digit IEEE-754 `log1p`/`expm1` precision, automatically synced to live bankroll from `tracking_2026_2027.csv`), choosing dynamically among `{HOLD, FREEBET, PARTIAL_HEDGE_50, FULL_GREENBOOK, FREEZE}` with cumulative multi-step leg accounting (`CumulativeHedgeBook`).
-* **Universal Live Tick Recorder:** Logs every live Kambi football match to daily CSV snapshots (`data/live_ticks/`) for future Offline RL calibration on real in-play spreads.
-* **Atomic Sync:** Synchronizes settled multi-step hedges to `tracking_2026_2027.csv`, commits audit logs, and dispatches Telegram execution receipts.
-
-**Out-of-Sample In-Play Benchmark (`5,253` real Top-5 Opta matches 2023–2026; `2,663` leading episodes, `7.5%` asymmetric live vig):**
-
-| Scenario & Policy | Net PnL (€) | StdDev (€) | CRRA CE (γ = 4) | Max DD | Comebacks Saved |
-| :--- | ---: | ---: | ---: | :---: | :---: |
-| **A. Realistic Kambi** *(7.5% vig, 2m lag, 2% @ 2.65)* — Pure Hold | 47,811 | 23.90 | 44,710 | 11.4% | 0 / 756 |
-| A. Legacy Microstructure (All-or-Nothing) | 48,051 | 23.31 | 45,099 | 11.0% | 37 / 756 |
-| **A. Bellman Multi-Step RL (γ = 4.0)** | **49,137** | **18.69** | **47,242** | **7.8%** | **352 / 756** |
-| **B. Zero-Edge Stress Test** *(7.5% vig, 0m lag)* — Legacy vs **Bellman RL** | 47,712 vs **47,839** | 22.59 vs **21.19** | 44,940 vs **45,400** | 11.0% vs **11.0%** | 78 vs **173 / 756** |
-| **C. High-Odds Underdog** *(3.50 odds, 7.0% vig)* — Hold vs **Bellman RL** | 140,402 vs **138,890** | 55.23 vs **24.73** | 123,648 vs **135,657** | 19.2% vs **3.5%** | 0 vs **727 / 756** |
+| Execution Track & Period | Bets (`1X2` + `O/U`) | Net CLV | CLV `p`-val | Flat Yield | Kelly ROI | Sharpe | `€1,000 →` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Track A — Italia Reale** *(ADM + BFE IT Net `-4.5%`)* | | | | | | | |
+| ↳ Blind #1 (`2024/25`) | `551` (`376 + 175`) | `+1.41%` | `< 0.0001` | `+3.89%` | `+5.12%` | `+1.24` | `€1,388` |
+| ↳ Blind #2 (`2025/26`) | `560` (`368 + 192`) | `+1.13%` | `< 0.0001` | `+2.07%` | `+2.75%` | `+0.74` | `€1,133` |
+| ↳ **Combined 2Y Blind (`24/25 → 25/26`)** | **`1,111`** (`744 + 367`) | **`+1.27%`** | **`0.0000`** | **`+2.97%`** | **`+3.93%`** | **`+0.99`** | **`€1,573`** |
+| ↳ *Component: Solo `1X2` (`pred >= -0.5%`)* | `744` | `+1.45%` | `0.0000` | `+3.42%` | `+4.31%` | `+0.94` | `€1,459` |
+| ↳ *Component: Solo `O/U 2.5` (`pred >= 0.0%`)* | `367` | `+0.90%` | `0.0030` | `+2.05%` | `+2.48%` | `+0.56` | `€1,098` |
+| **Track B — Institutional / Exchange Gross** | | | | | | | |
+| ↳ **Combined 2Y Blind (`24/25 → 25/26`)** | **`2,950`** | **`+1.72%`** | **`0.0000`** | **`+4.13%`** | **`+5.53%`** | **`+1.63`** | **`€3,490`** |
 
 <p align="center">
-  <img src="docs/charts/04_bellman_rl_live_hedging.png" alt="Live Sentinel C++20 Bellman Multi-Step RL Benchmark" width="98%" />
+  <img src="docs/charts/v3_02_portfolio_equity_2426.png" alt="DeepPitch v3 2-Year Blind Portfolio Equity Curve" width="96%" />
 </p>
 
 ---
 
-## Repository Structure
+### 3. Adverse Selection Meta-Labeling & Execution Microstructure
 
-```text
-├── src/
-│   ├── train_v2.py             # DeepPitch v2.2 training (1X2 + O/U 2.5 Platt) & OOF calibration -> bundle export
-│   ├── v2_state_engine.py      # Live auto-sync football-data + FotMob npxG + Adaptive Riccati Dual-Gain Kalman
-│   ├── injury_lineup.py        # Live FotMob fresh-injury, suspension, rotation delta & trap guard
-│   ├── predict_v2.py           # 5-Head Residual-Offset v2.2 inference engine (1X2 + Over/Under 2.5)
-│   ├── scanner.py              # Unified Dual-Market Top-5 scanner (1X2 + O/U 2.5 on 11 ADM books, Telegram, CLV)
-│   ├── decision_engine.py      # Dual EV bands (1X2 [2.5%, 6%), O/U 2.5 [2.5%, 8%)) & Quarter-Kelly sizing (3% cap)
-│   ├── elo_fetcher.py          # Live ClubElo scraper with 12h local cache
-│   ├── settle_matches.py       # Automated match settlement (1X2 + Over/Under 2.5) & bankroll ledger updater
-│   ├── feature_builder.py      # Legacy v1 56-feature deterministic builder
-│   ├── predict.py              # Legacy v1 inference + Shin (1993) de-vigging utility
-│   └── train_and_export.py     # Legacy v1 PyTorch training script
-├── models/
-│   ├── deep_pitch_v2_bundle.pkl # Production DeepPitch v2.2 serialized 5-head ensemble + O/U 2.5 calibrator
-│   └── modello_calcio_v1.pt     # Legacy v1 checkpoint
-├── backtest/
-│   ├── backtest.cpp            # Native C++20 backtester & 10,000-run dual Monte Carlo stress tester
-│   └── backtest2.0.csv         # Historical benchmark dataset
-├── tests/
-│   ├── test_v2_pipeline.py     # Unit & E2E tests for v2 ensemble, injuries, motivation & EV guard
-│   ├── test_scanner.py         # Scanner, odds matching & tracking idempotency tests
-│   ├── test_decision_engine.py # Quarter-Kelly & cap tests
-│   └── test_feature_builder.py # Feature vector & Shin de-vigging tests
-├── tracking_2026_2027.csv      # Public live paper-trading ledger (compatible with live-sentinel)
-├── requirements.txt            # Python dependencies
-└── README.md
-```
+Raw expected value (`p_model * odds - 1 > 2.5%`) is not sufficient for profitable execution when retail margins and adverse selection are present:
+1. **Separating Signal from Stale-Price Traps:** When `p_v3` disagrees with opening odds *solely* via Layer 1 Kalman (`player_shift ≈ 0`), realized IT CLV is **`-3.41%`** (the sharp market knows an unmodeled team shock). When the edge is driven by **Layer 2 Player Priors (`GK + Delta XI`)** on low-vig lines, realized IT CLV jumps to **`+1.45%`** (`1X2`) and **`+0.90%`** (`O/U 2.5`, up from `-0.86%` raw).
+2. **Gross Alpha vs Execution Cost (`Top-5` vs `Tier-2`):** Across `9,153` OOS matches in 8 Tier-2 European leagues, DeepPitch's gross closing-line movement is actually *stronger* (`+1.76%` vs `+1.15%` in Top-5, `p < 1e-6`), yet double retail vig (`4.45%` vs `2.12%`) turns it into **`-3.47%` net CLV**. Consequently, Tier-2 leagues are strictly excluded from Italian retail execution.
+
+<p align="center">
+  <img src="docs/charts/v3_03_buttafuori_microstructure.png" alt="Layer 5 Meta-Labeling & Execution Microstructure" width="96%" />
+</p>
 
 ---
 
-## Quick Start
+## In-Play Execution: `Live Sentinel` C++20 & `Marco LIVE (M5)`
+
+To manage late-game variance on open directional positions, DeepPitch integrates directly with **`Live Sentinel`** (private `C++20` daemon running at `1 Hz` on live Kambi/ESPN feeds):
+
+* **Marco LIVE FULL (`M5`) World Model:** Non-stationary `9×9` Markov chain validated on **`57,290` live Opta snapshots** (`15', 30', 45', 60', 75'`) across `11,458` matches (`2019–2026`).
+  * **Exact Red-Card Multipliers:** `11v10 = 1.575x`, `10v11 = 0.562x`, `10v10 = 0.814x` (`-0.0506` `1X2` Brier and `-0.0785` `NextGoal` Brier on active red cards, `p = 0.00000`).
+  * **Bayesian Live `npxG` Update:** Cumulative `npxG` surplus posterior (`kappa = 0.1241`, clamped `[-0.35, +0.35]`, attenuated `0.5x` on red cards).
+  * **Favorite-Trailing Boost:** `+9.04%` urgency multiplier when a strong pre-match favorite trails by 1 goal.
+  * **Latency:** **`7.0 µs`** per full `9×9` evaluation (`-O3`, zero heap allocation).
+* **CRRA Multi-Step Bellman Backward Induction:** Maximizes Constant Relative Risk Aversion utility (`gamma = 4.0`, Quarter-Kelly) across `{HOLD, FREEBET, PARTIAL_HEDGE_50, FULL_GREENBOOK, FREEZE}` inside the `62'–88'` operational window with `180s` post-goal cooldown, `min_ce_gain = €0.50`, and automatic red-card protection when our leading team goes `10v11`.
+
+<p align="center">
+  <img src="docs/charts/v3_04_marco_live_m5.png" alt="Marco LIVE FULL M5 In-Play Accuracy" width="96%" />
+</p>
+
+---
+
+## Live `2026/27` Forward Tracking & Transparency
+
+All live selections are committed to GitHub **before kickoff** across two synchronized ledgers (see [`docs/RESEARCH_LOG.md#3-production-csv-data-schemas`](docs/RESEARCH_LOG.md#3-production-csv-data-schemas) for exact column specifications):
+
+* **[`tracking_2026_2027.csv`](tracking_2026_2027.csv):** Unmodified continuous live bankroll ledger (`€1,000.00` start → **`€1,144.93`** closed balance at the `v2 → v3` cutover on `2026-11-30`), 100% compatible with `Live Sentinel`.
+* **[`benchmark_v3_2026_2027.csv`](benchmark_v3_2026_2027.csv):** Rich 25-column institutional audit ledger recording `Lineup_Type`, `ADM_Best_Odds`, `BFE_IT_Net_Odds`, `Sharp_Odds`, `Match_Vig_Perc`, `Buttafuori_Score`, and post-match `Closing_Fair_Prob`, `Realized_CLV_IT`, and `Realized_CLV_Sharp`.
+
+---
+
+## Quickstart & CLI Usage
 
 ### 1. Install Dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Run the Pre-Match Dual-Market Top-5 Scanner (DeepPitch v2.2)
+### 2. Single-Match 5-Layer Pricing (`predict_v3.py`)
 ```bash
-# Dry-run scan across E0, I1, SP1, D1, F1 (v2 engine + live injuries + 11-book ADM best-odds)
-python src/scanner.py
-
-# Production run: appends picks to tracking_2026_2027.csv, syncs GitHub & sends Telegram digest
-python src/scanner.py --publish
-
-# Legacy comparison mode (v1)
-python src/scanner.py --engine v1
+python src/predict_v3.py --div I1 --home "Inter" --away "Juventus" --odds 1.85 3.60 4.40 --ou 1.92 1.90
 ```
 
-### 3. Run the Full Test Suite
+### 3. Official Matchday Scanner (`scanner.py`)
 ```bash
-pytest tests/ -v
+# Dry-run smoke test (no CSV writes, no Git push, no Telegram)
+python src/scanner.py --engine v3 --dry-run
+
+# Production Friday / Midweek Scan (auto-syncs 2026/27 Kalman + FotMob state, publishes picks)
+python src/scanner.py --engine v3 --publish
+
+# Optional T-45m Shadow Scan (confirmed official lineups 15-80 min before kickoff -> tracking_t45m_2026_2027.csv)
+python src/scanner.py --engine v3 --t45m --publish
 ```
 
-### 4. Compile & Run the C++20 Monte Carlo Backtester
+### 4. Automated Post-Match Settlement & Closing CLV Audit (`settle_matches.py`)
 ```bash
-g++ -O3 -std=c++20 backtest/backtest.cpp -o backtest/backtest
-./backtest/backtest
+# Settles tracking_2026_2027.csv & benchmark_v3_2026_2027.csv and backfills Realized CLV from closing sharp odds
+python src/settle_matches.py --dry-run
+python src/settle_matches.py
 ```
 
 ---
 
-## Disclaimer
+## Repository Structure
 
-*This repository is maintained strictly for academic research, statistical modeling, and quantitative sports analytics. Historical backtests and paper-trading audits do not guarantee future profitability. Nothing herein constitutes financial or wagering advice.*
+```text
+deep-pitch/
+├── models/
+│   └── deep_pitch_v3_bundle.pkl   # Compact 1.09 MB pure NumPy/SciPy v3 state & weights bundle
+├── src/
+│   ├── v3_engine.py               # 5-layer probabilistic engine + live 2026/27 incremental sync
+│   ├── train_v3.py                # Full zero-leakage historical training & bundle exporter
+│   ├── predict_v3.py              # Single-match 5-layer CLI pricing tool
+│   ├── scanner.py                 # Unified matchday scanner (v3 default, --t45m, --dry-run, ADM+BFE IT)
+│   ├── settle_matches.py          # Natural settlement + bankroll chaining + Closing CLV auditor
+│   ├── v2_state_engine.py         # Canonical team normalization, Shin de-vig & legacy v2 state
+│   └── decision_engine.py         # Fractional Kelly sizing & caps
+├── docs/
+│   ├── RESEARCH_LOG.md            # Full ablation audit, 14 rejected hypotheses & CSV schemas
+│   └── charts/                    # Publication-grade v3 benchmark & microstructure figures
+├── tracking_2026_2027.csv         # Live continuous 2026/27 bankroll ledger
+├── benchmark_v3_2026_2027.csv     # Institutional 25-column v3 CLV & dual-track audit ledger
+└── LICENSE                        # MIT License (Copyright (c) 2026 Fabrizio Pierfelice)
+```
+
+---
+
+## Disclaimer & License
+
+This repository is an independent quantitative modeling and statistical research project published for educational and portfolio demonstration purposes. Released under the [MIT License](LICENSE).

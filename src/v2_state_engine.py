@@ -54,6 +54,8 @@ TEAM_CANON_ALIASES = {
     "lutontown": "luton",
     "westbromwichalbion": "westbrom",
     "sheffieldunited": "sheffieldunited",
+    "coventrycity": "coventry",
+    "hullcity": "hull",
     # Italy
     "acmilan": "milan",
     "internazionale": "inter",
@@ -87,6 +89,10 @@ TEAM_CANON_ALIASES = {
     "rcdmallorca": "mallorca",
     "fcbarcelona": "barcelona",
     "realmadridcf": "realmadrid",
+    "deportivoacoruna": "lacoruna",
+    "deportivolacoruna": "lacoruna",
+    "racingsantander": "santander",
+    "realracingsantander": "santander",
     # Germany
     "bayernmunich": "bayernmunich",
     "bayernmunchen": "bayernmunich",

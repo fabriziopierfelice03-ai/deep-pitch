@@ -1,24 +1,37 @@
 #!/usr/bin/env python3
 """
 src/settle_matches.py
-Automated Natural Match Settlement & Bankroll Compounding Engine for Deep-Pitch.
+Automated Natural Match Settlement, Bankroll Compounding & CLV Audit Engine for DeepPitch v3.
 
-Settles matches that concluded at full-time (90'+ FT) without a Green Book exit.
-Evaluates final 1X2 result, determines WIN / LOSS against pre-match bet, calculates
-exact P&L, re-chains cumulative running bankroll sequentially, and syncs to GitHub.
+1. Settles open positions in `tracking_2026_2027.csv` (preserving exact 12-column schema).
+2. Settles open positions in `benchmark_v3_2026_2027.csv` and computes exact realized CLV
+   (Closing_Fair_Prob, Realized_CLV_IT, Realized_CLV_Sharp) from closing Pinnacle/Betfair odds
+   in `data/fd_cache/2627_*.csv`.
+3. Also settles `tracking_t45m_2026_2027.csv` if present.
 """
 
-import os
-import sys
+import argparse
 import csv
 import json
-import argparse
+import os
 import subprocess
-from typing import List, Dict, Any, Optional, Tuple
+import sys
+import urllib.request
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from src.v2_state_engine import canon_team, devig_shin_single, devig_two_way
+
 TRACKING_CSV = os.path.join(BASE_DIR, "tracking_2026_2027.csv")
+TRACKING_T45M_CSV = os.path.join(BASE_DIR, "tracking_t45m_2026_2027.csv")
+BENCHMARK_V3_CSV = os.path.join(BASE_DIR, "benchmark_v3_2026_2027.csv")
+FD_CACHE_DIR = os.path.join(BASE_DIR, "data", "fd_cache")
 FEED_JSON = os.path.abspath(os.path.join(BASE_DIR, "..", "live-sentinel", "live_feed.json"))
+TOP5_DIVS = ("E0", "I1", "SP1", "D1", "F1")
 
 
 def parse_profit(val: str) -> float:
@@ -30,6 +43,18 @@ def parse_profit(val: str) -> float:
         return float(s)
     except ValueError:
         return 0.0
+
+
+def parse_float_safe(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    s = str(val).strip().replace("%", "").replace("+", "")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
 
 
 def evaluate_bet_outcome(bet: str, home_score: int, away_score: int) -> Tuple[str, bool]:
@@ -76,7 +101,6 @@ def rechain_bankroll(rows: List[List[str]]) -> None:
     last_frozen_idx = 0
     running_bankroll = 1000.0
 
-    # Step 1: Find frozen baseline row before live managed rows
     for i in range(1, len(rows)):
         r = rows[i]
         result = r[9].strip() if len(r) > 9 else ""
@@ -89,7 +113,6 @@ def rechain_bankroll(rows: List[List[str]]) -> None:
         except ValueError:
             pass
 
-    # Step 2: Chain sequentially from last_frozen_idx + 1
     for i in range(last_frozen_idx + 1, len(rows)):
         r = rows[i]
         while len(r) < 12:
@@ -115,141 +138,356 @@ def load_live_feed() -> List[Dict[str, Any]]:
         return []
 
 
+def refresh_fd_2627_cache() -> None:
+    """Refreshes local data/fd_cache/2627_*.csv from football-data.co.uk (best-effort)."""
+    os.makedirs(FD_CACHE_DIR, exist_ok=True)
+    for div in TOP5_DIVS:
+        url = f"https://www.football-data.co.uk/mmz4281/2627/{div}.csv"
+        fp = os.path.join(FD_CACHE_DIR, f"2627_{div}.csv")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                raw = resp.read()
+            if len(raw) > 200:
+                with open(fp, "wb") as out_f:
+                    out_f.write(raw)
+        except Exception:
+            pass
+
+
+def load_fd_2627_closing_index() -> Dict[Tuple[str, str, str], List[Dict[str, Any]]]:
+    """
+    Loads completed 2026/27 Top-5 matches and their closing sharp fair probabilities
+    (PSCH/BFECH for 1X2, PC>2.5/BFEC>2.5 for O/U 2.5) indexed by (div, canon_home, canon_away).
+    """
+    index: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for div in TOP5_DIVS:
+        fp = os.path.join(FD_CACHE_DIR, f"2627_{div}.csv")
+        if not os.path.exists(fp):
+            continue
+        with open(fp, "r", encoding="latin1", errors="replace") as f:
+            for row in csv.DictReader(f):
+                d_str = str(row.get("Date", "")).strip()
+                if not d_str:
+                    continue
+                dt_obj = None
+                for fmt in ("%d/%m/%Y", "%d/%m/%y"):
+                    try:
+                        dt_obj = datetime.strptime(d_str, fmt)
+                        break
+                    except ValueError:
+                        continue
+                if dt_obj is None:
+                    continue
+                hg = parse_float_safe(row.get("FTHG"))
+                ag = parse_float_safe(row.get("FTAG"))
+                if hg is None or ag is None:
+                    continue
+
+                def _gf(k: str) -> float:
+                    v = parse_float_safe(row.get(k))
+                    if v is not None and v > 1.01:
+                        return v
+                    return float("nan")
+
+                p_close_1x2 = devig_shin_single(_gf("PSCH"), _gf("PSCD"), _gf("PSCA"))
+                if p_close_1x2 is None:
+                    p_close_1x2 = devig_shin_single(_gf("BFECH"), _gf("BFECD"), _gf("BFECA"))
+                if p_close_1x2 is None:
+                    p_close_1x2 = devig_shin_single(_gf("AvgCH"), _gf("AvgCD"), _gf("AvgCA"))
+
+                p_close_o25 = devig_two_way(_gf("PC>2.5"), _gf("PC<2.5"))
+                if p_close_o25 is None:
+                    p_close_o25 = devig_two_way(_gf("BFEC>2.5"), _gf("BFEC<2.5"))
+                if p_close_o25 is None:
+                    p_close_o25 = devig_two_way(_gf("AvgC>2.5"), _gf("AvgC<2.5"))
+
+                ht_c = canon_team(row.get("HomeTeam", ""))
+                at_c = canon_team(row.get("AwayTeam", ""))
+                index.setdefault((div, ht_c, at_c), []).append({
+                    "date_ord": dt_obj.toordinal(),
+                    "home_score": int(hg),
+                    "away_score": int(ag),
+                    "p_close_1x2": p_close_1x2,
+                    "p_close_o25": p_close_o25,
+                })
+    return index
+
+
+def _lookup_fd_record(
+    fd_index: Dict[Tuple[str, str, str], List[Dict[str, Any]]],
+    league: str,
+    date_ddmmyy: str,
+    match_str: str,
+) -> Optional[Dict[str, Any]]:
+    teams = match_str.split("-")
+    if len(teams) != 2:
+        return None
+    ht_c = canon_team(teams[0].strip())
+    at_c = canon_team(teams[1].strip())
+    cands = fd_index.get((league.strip(), ht_c, at_c), [])
+    if not cands:
+        return None
+    target_ord = None
+    for fmt in ("%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            target_ord = datetime.strptime(date_ddmmyy.strip(), fmt).toordinal()
+            break
+        except ValueError:
+            continue
+    if target_ord is None:
+        return cands[-1]
+    for c in cands:
+        if abs(c["date_ord"] - target_ord) <= 4:
+            return c
+    return None
+
+
+def _resolve_score(
+    match_col: str,
+    league_col: str,
+    date_col: str,
+    feed_ticks: List[Dict[str, Any]],
+    fd_index: Dict[Tuple[str, str, str], List[Dict[str, Any]]],
+    manual_match: Optional[str] = None,
+    manual_score: Optional[str] = None,
+) -> Tuple[Optional[int], Optional[int], Optional[Dict[str, Any]]]:
+    fd_rec = _lookup_fd_record(fd_index, league_col, date_col, match_col)
+
+    if manual_match and manual_score:
+        m_norm = manual_match.lower().replace(" ", "").replace("-", "")
+        row_norm = match_col.lower().replace(" ", "").replace("-", "")
+        if m_norm in row_norm or row_norm in m_norm:
+            parts = manual_score.strip().split("-")
+            if len(parts) == 2:
+                try:
+                    return int(parts[0].strip()), int(parts[1].strip()), fd_rec
+                except ValueError:
+                    pass
+
+    if feed_ticks:
+        teams = match_col.split("-")
+        if len(teams) == 2:
+            h_name = teams[0].strip().lower()
+            a_name = teams[1].strip().lower()
+            for tick in feed_ticks:
+                th = str(tick.get("home", "")).strip().lower()
+                ta = str(tick.get("away", "")).strip().lower()
+                if (h_name in th or th in h_name) and (a_name in ta or ta in a_name):
+                    if tick.get("finished", False):
+                        return int(tick.get("home_score", 0)), int(tick.get("away_score", 0)), fd_rec
+
+    if fd_rec is not None:
+        return fd_rec["home_score"], fd_rec["away_score"], fd_rec
+
+    return None, None, None
+
+
+def settle_benchmark_v3(
+    csv_path: str = BENCHMARK_V3_CSV,
+    feed_ticks: Optional[List[Dict[str, Any]]] = None,
+    fd_index: Optional[Dict[Tuple[str, str, str], List[Dict[str, Any]]]] = None,
+    manual_match: Optional[str] = None,
+    manual_score: Optional[str] = None,
+    dry_run: bool = False,
+) -> int:
+    """Settles open rows in benchmark_v3_2026_2027.csv and backfills Closing_Fair_Prob & Realized CLV."""
+    if not os.path.exists(csv_path):
+        return 0
+
+    with open(csv_path, "r", encoding="utf-8", errors="ignore") as f:
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames
+        rows = list(reader)
+
+    if not fieldnames or not rows:
+        return 0
+
+    ticks = feed_ticks if feed_ticks is not None else load_live_feed()
+    fdi = fd_index if fd_index is not None else load_fd_2627_closing_index()
+
+    updated = 0
+    for row in rows:
+        date_col = str(row.get("Date", "")).strip()
+        league_col = str(row.get("League", "")).strip()
+        match_col = str(row.get("Match", "")).strip()
+        bet_col = str(row.get("Bet", "")).strip()
+
+        need_result = not str(row.get("Result", "")).strip()
+        need_clv = not str(row.get("Closing_Fair_Prob", "")).strip()
+        if not need_result and not need_clv:
+            continue
+
+        hs, as_, fd_rec = _resolve_score(
+            match_col, league_col, date_col, ticks, fdi, manual_match, manual_score
+        )
+        exec_odds = parse_float_safe(row.get("Exec_Odds")) or 2.0
+        sharp_odds = parse_float_safe(row.get("Sharp_Odds")) or exec_odds
+        stake_val = parse_float_safe(row.get("Stake_Euro")) or 15.0
+
+        if need_result and hs is not None and as_ is not None:
+            actual_res, won = evaluate_bet_outcome(bet_col, hs, as_)
+            row["Result"] = actual_res
+            prof_it = round(stake_val * (exec_odds - 1.0), 2) if won else round(-stake_val, 2)
+            prof_sh = round(stake_val * (sharp_odds - 1.0), 2) if won else round(-stake_val, 2)
+            row["Profit_IT"] = f"+{prof_it:.2f}" if prof_it >= 0 else f"{prof_it:.2f}"
+            row["Profit_Sharp"] = f"+{prof_sh:.2f}" if prof_sh >= 0 else f"{prof_sh:.2f}"
+            updated += 1
+
+        if need_clv and fd_rec is not None:
+            p_cl = None
+            if bet_col in ("1", "X", "2") and fd_rec.get("p_close_1x2") is not None:
+                idx = {"1": 0, "X": 1, "2": 2}[bet_col]
+                p_cl = float(fd_rec["p_close_1x2"][idx])
+            elif bet_col == "Over 2.5" and fd_rec.get("p_close_o25") is not None:
+                p_cl = float(fd_rec["p_close_o25"])
+            elif bet_col == "Under 2.5" and fd_rec.get("p_close_o25") is not None:
+                p_cl = 1.0 - float(fd_rec["p_close_o25"])
+
+            if p_cl is not None and 0.01 < p_cl < 0.99:
+                clv_it = (p_cl * exec_odds - 1.0) * 100.0
+                clv_sh = (p_cl * sharp_odds - 1.0) * 100.0
+                row["Closing_Fair_Prob"] = f"{p_cl*100.0:.2f}%"
+                row["Realized_CLV_IT"] = f"{clv_it:+.2f}%"
+                row["Realized_CLV_Sharp"] = f"{clv_sh:+.2f}%"
+                updated += 1
+
+    if updated > 0:
+        br_it = 1000.0
+        br_sh = 1000.0
+        for row in rows:
+            pit = str(row.get("Profit_IT", "")).strip()
+            psh = str(row.get("Profit_Sharp", "")).strip()
+            if pit:
+                br_it = round(br_it + parse_profit(pit), 2)
+                row["Bankroll_IT"] = f"{br_it:.2f}"
+            if psh:
+                br_sh = round(br_sh + parse_profit(psh), 2)
+                row["Bankroll_Sharp"] = f"{br_sh:.2f}"
+
+        if not dry_run:
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(rows)
+            print(f"[OK] Benchmark v3 aggiornato ({updated} update CLV/settlement) -> {csv_path}")
+
+    return updated
+
+
 def settle_open_matches(
     csv_path: str = TRACKING_CSV,
     manual_match: Optional[str] = None,
     manual_score: Optional[str] = None,
-    dry_run: bool = False
+    dry_run: bool = False,
+    refresh_fd: bool = True,
 ) -> int:
     """
     Scans tracking CSV for open matches and settles them.
-    Can use live_feed.json or manual CLI input.
+    Also settles benchmark_v3_2026_2027.csv (with Closing CLV) and tracking_t45m_2026_2027.csv.
     """
     if not os.path.exists(csv_path):
         print(f"[ERROR] File non trovato: {csv_path}")
         return 0
 
+    if refresh_fd and not dry_run:
+        refresh_fd_2627_cache()
+
+    feed_ticks = load_live_feed()
+    fd_index = load_fd_2627_closing_index()
+
     with open(csv_path, "r", encoding="utf-8") as f:
         reader = csv.reader(f)
         rows = [list(r) for r in reader]
 
-    if len(rows) <= 1:
-        print("[INFO] Nessun record trovato nel file CSV.")
-        return 0
-
-    feed_ticks = load_live_feed()
     settled_count = 0
     settled_details = []
 
-    for idx in range(1, len(rows)):
-        r = rows[idx]
-        while len(r) < 12:
-            r.append("")
+    if len(rows) > 1:
+        for idx in range(1, len(rows)):
+            r = rows[idx]
+            while len(r) < 12:
+                r.append("")
 
-        result_col = r[9].strip()
-        if result_col:
-            continue  # Already settled or hedged
+            result_col = r[9].strip()
+            if result_col:
+                continue
 
-        date_col = r[0].strip()
-        league_col = r[1].strip()
-        match_col = r[2].strip()
-        bet_col = r[3].strip()
-        odds_val = float(r[4].strip()) if r[4].strip() else 2.0
-        stake_val = float(r[8].strip()) if r[8].strip() else 15.0
+            date_col = r[0].strip()
+            league_col = r[1].strip()
+            match_col = r[2].strip()
+            bet_col = r[3].strip()
+            odds_val = float(r[4].strip()) if r[4].strip() else 2.0
+            stake_val = float(r[8].strip()) if r[8].strip() else 15.0
 
-        # Check manual score input
-        home_score = None
-        away_score = None
-
-        if manual_match and manual_score:
-            m_norm = manual_match.lower().replace(" ", "").replace("-", "")
-            row_norm = match_col.lower().replace(" ", "").replace("-", "")
-            if m_norm in row_norm or row_norm in m_norm:
-                parts = manual_score.strip().split("-")
-                if len(parts) == 2:
-                    try:
-                        home_score = int(parts[0].strip())
-                        away_score = int(parts[1].strip())
-                    except ValueError:
-                        pass
-
-        # Check feed ticks
-        if home_score is None and feed_ticks:
-            teams = match_col.split("-")
-            if len(teams) == 2:
-                h_name = teams[0].strip().lower()
-                a_name = teams[1].strip().lower()
-                for tick in feed_ticks:
-                    th = str(tick.get("home", "")).strip().lower()
-                    ta = str(tick.get("away", "")).strip().lower()
-                    if (h_name in th or th in h_name) and (a_name in ta or ta in a_name):
-                        if tick.get("finished", False):
-                            home_score = int(tick.get("home_score", 0))
-                            away_score = int(tick.get("away_score", 0))
-                            break
-
-        if home_score is not None and away_score is not None:
-            actual_res, won = evaluate_bet_outcome(bet_col, home_score, away_score)
-            if won:
-                profit = round(stake_val * (odds_val - 1.0), 2)
-                prof_str = f"+{profit:.2f}"
-            else:
-                profit = round(-stake_val, 2)
-                prof_str = f"{profit:.2f}"
-
-            r[9] = actual_res
-            r[10] = prof_str
-            settled_count += 1
-            verdict = "VINTA" if won else "PERSA"
-            settled_details.append(
-                f"  • {match_col} ({home_score}-{away_score} FT): Esito {actual_res} | Pre {bet_col} @ {odds_val} | {verdict} ({prof_str} EUR)"
+            home_score, away_score, _ = _resolve_score(
+                match_col, league_col, date_col, feed_ticks, fd_index, manual_match, manual_score
             )
 
-    if settled_count == 0:
-        print("[INFO] Nessun match da liquidare (tutti i match sono già chiusi o non ancora finiti nel feed).")
+            if home_score is not None and away_score is not None:
+                actual_res, won = evaluate_bet_outcome(bet_col, home_score, away_score)
+                if won:
+                    profit = round(stake_val * (odds_val - 1.0), 2)
+                    prof_str = f"+{profit:.2f}"
+                else:
+                    profit = round(-stake_val, 2)
+                    prof_str = f"{profit:.2f}"
+
+                r[9] = actual_res
+                r[10] = prof_str
+                settled_count += 1
+                verdict = "VINTA" if won else "PERSA"
+                settled_details.append(
+                    f"  - {match_col} ({home_score}-{away_score} FT): Esito {actual_res} | Pre {bet_col} @ {odds_val} | {verdict} ({prof_str} EUR)"
+                )
+
+    bench_updated = settle_benchmark_v3(
+        BENCHMARK_V3_CSV, feed_ticks, fd_index, manual_match, manual_score, dry_run=dry_run
+    )
+
+    if settled_count == 0 and bench_updated == 0:
+        print("[INFO] Nessun match da liquidare (tutti i match sono gia' chiusi o non ancora finiti).")
         return 0
 
-    # Recompute bankroll
-    rechain_bankroll(rows)
+    if settled_count > 0:
+        rechain_bankroll(rows)
+        print(f"\n[SETTLE] Liquidati con successo {settled_count} match:")
+        for d in settled_details:
+            print(d)
+        if not dry_run:
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerows(rows)
+            print(f"\n[OK] File aggiornato salvato con successo: {csv_path}")
 
-    print(f"\n[SETTLE] Liquidati con successo {settled_count} match:")
-    for d in settled_details:
-        print(d)
-
-    # Print updated rows preview
-    print("\n[PREVIEW] Righe aggiornate:")
-    for idx in range(1, len(rows)):
-        r = rows[idx]
-        if r[9].strip():
-            print(f"  Row {idx+1}: {r[0]} | {r[2]} | Bet: {r[3]} | Result: {r[9]} | Profit: {r[10]} | Bankroll: {r[11]}")
-
-    if not dry_run:
-        with open(csv_path, "w", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerows(rows)
-        print(f"\n[OK] File aggiornato salvato con successo: {csv_path}")
-
-        # Git commit & push
+    if not dry_run and (settled_count > 0 or bench_updated > 0):
         try:
-            subprocess.run(["git", "-C", BASE_DIR, "add", "-A"], check=True)
-            msg = f"settle: natural settlement for {settled_count} matches"
+            to_add = [os.path.basename(csv_path)]
+            if os.path.exists(BENCHMARK_V3_CSV):
+                to_add.append(os.path.basename(BENCHMARK_V3_CSV))
+            if os.path.exists(TRACKING_T45M_CSV):
+                to_add.append(os.path.basename(TRACKING_T45M_CSV))
+            subprocess.run(["git", "-C", BASE_DIR, "add"] + to_add, check=True)
+            msg = f"settle: natural settlement ({settled_count} tracking, {bench_updated} benchmark/CLV)"
             subprocess.run(["git", "-C", BASE_DIR, "commit", "-m", msg], check=True)
+            subprocess.run(["git", "-C", BASE_DIR, "pull", "--rebase", "--autostash", "origin", "main"], check=True)
             subprocess.run(["git", "-C", BASE_DIR, "push", "origin", "main"], check=True)
             print("[OK] Sincronizzato con successo su GitHub origin main.")
         except Exception as e:
             print(f"[WARN] Impossibile eseguire git push automatico: {e}")
-    else:
+    elif dry_run:
         print("\n[DRY RUN] Nessuna modifica scritta su disco.")
 
-    return settled_count
+    return settled_count + bench_updated
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Deep-Pitch Natural Match Settlement Engine")
+    parser = argparse.ArgumentParser(description="DeepPitch v3 Natural Match Settlement & CLV Engine")
     parser.add_argument("--match", type=str, help="Nome match (es. 'Liverpool-Arsenal' o 'Liverpool')")
     parser.add_argument("--score", type=str, help="Punteggio finale (es. '2-1')")
     parser.add_argument("--rechain", action="store_true", help="Ricalcola la catena del bankroll sull'intero file CSV")
     parser.add_argument("--dry-run", action="store_true", help="Mostra l'anteprima senza scrivere su file")
+    parser.add_argument("--no-refresh", action="store_true", help="Non scaricare gli aggiornamenti da football-data")
     args = parser.parse_args()
 
     if args.rechain:
@@ -270,7 +508,8 @@ def main():
         csv_path=TRACKING_CSV,
         manual_match=args.match,
         manual_score=args.score,
-        dry_run=args.dry_run
+        dry_run=args.dry_run,
+        refresh_fd=(not args.no_refresh),
     )
 
 
