@@ -46,8 +46,6 @@ from src.feature_builder import (
     build_56_features,
     validate_feature_scaling
 )
-from src.predict import predici_partita
-from src.predict_v2 import predici_partita_v2
 from src.v2_state_engine import LiveV2StateEngine
 from src.v3_engine import (
     DeepPitchV3Engine,
@@ -1353,6 +1351,7 @@ def run_matchday_scan(
                 f"O2.5={pred_v3['p_v3_ou25'][0]*100:.1f}% | XI={pred_v3['xi_matched']}"
             )
         elif engine == "v2" and v2_state_engine is not None:
+            from src.predict_v2 import predici_partita_v2
             lconf = LEAGUE_CONFIG[lcode]
             total_games = 34 if lconf["teams"] <= 18 else 38
             v2_payload = v2_state_engine.build_match_payload(
@@ -1394,6 +1393,7 @@ def run_matchday_scan(
             kelly_frac_thr = 0.250
             max_cap_thr = 0.030
         else:
+            from src.predict import predici_partita
             features = build_56_features(
                 home_elo=h_elo,
                 away_elo=a_elo,

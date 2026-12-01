@@ -10,7 +10,6 @@ da fonti primarie verificate (FotMob/Opta, Understat, FBref, Lega Ufficiale).
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
 import json
-import torch
 
 @dataclass
 class MatchRecord:
@@ -261,6 +260,7 @@ def validate_feature_scaling(features: List[float], model_checkpoint_path: str =
     """
     Valida che nessuna feature superi soglie patologiche di scaling dopo RobustScaler.
     """
+    import torch
     checkpoint = torch.load(model_checkpoint_path)
     median = checkpoint["median"]
     iqr = checkpoint["iqr"]
