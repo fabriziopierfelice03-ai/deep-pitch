@@ -5,6 +5,9 @@ scipy>=1.11.0
 scikit-learn>=1.3.0
 pytest>=8.0.0
 
+# Web dashboard (dashboard.py — Streamlit Community Cloud)
+streamlit>=1.37.0
+
 # Optional legacy v1 / v2 engine dependencies (only needed for --engine v1 or --engine v2)
 # torch>=2.0.0
 # lightgbm>=4.0.0
