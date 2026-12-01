@@ -13,6 +13,7 @@ from datetime import datetime
 
 import pandas as pd
 import streamlit as st
+import plotly.graph_objects as go
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TRACKING_CSV = os.path.join(BASE_DIR, "tracking_2026_2027.csv")
@@ -126,11 +127,50 @@ with c2:
     if worst is not None:
         st.error(f"**Worst bet:** {worst['Match']} — {worst['Bet']} → €{worst['profit']:,.2f} ({worst['Date_raw']})")
 
+# ---------------------------------------------------------------- open positions
+st.subheader("Open Positions")
+open_bets = df[df["status"] == "open"].copy()
+if len(open_bets) == 0:
+    st.info("No open positions — every tracked bet is settled.")
+else:
+    open_bets["potential_profit"] = open_bets["stake"] * (open_bets["odds"] - 1)
+    at_risk = open_bets["stake"].sum()
+    upside = open_bets["potential_profit"].sum()
+    oc1, oc2, oc3 = st.columns(3)
+    oc1.metric("Open Bets", len(open_bets))
+    oc2.metric("Stake at Risk", f"€{at_risk:,.2f}")
+    oc3.metric("Potential Profit", f"€{upside:,.2f}")
+    st.dataframe(
+        open_bets[["Date_raw", "League", "Match", "Bet", "odds", "model_prob",
+                   "ev_perc", "stake", "potential_profit"]].rename(columns={
+            "Date_raw": "Date", "odds": "Odds", "model_prob": "Model %",
+            "ev_perc": "EV %", "stake": "Stake €", "potential_profit": "If Win €",
+        }),
+        hide_index=True, use_container_width=True,
+    )
+    st.caption("Potential profit assumes the bet wins at the taken odds (profit = stake × (odds − 1)).")
+
 # ---------------------------------------------------------------- charts
 st.subheader("Bankroll curve")
 eq = df[["bankroll"]].dropna().reset_index(drop=True)
-eq.columns = ["Bankroll"]
-st.line_chart(eq, height=280, color="#58a6ff")
+eq.columns = ["Bankroll (€)"]
+eq.index = eq.index + 1  # bet numbers start at 1
+eq = pd.concat([pd.DataFrame({"Bankroll (€)": [START_BANKROLL]}, index=[0]), eq])
+
+fig = go.Figure(go.Scatter(
+    x=eq.index.tolist(), y=eq["Bankroll (€)"].tolist(),
+    mode="lines", line=dict(color="#58a6ff", width=2),
+    hovertemplate="Bet #%{x} → €%{y:,.2f}<extra></extra>",
+))
+fig.update_layout(
+    height=320, margin=dict(l=10, r=10, t=10, b=30),
+    paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+    xaxis=dict(title="Bet #", range=[0, len(eq) - 1], showgrid=False,
+               zeroline=False, gridcolor="#2d333f"),
+    yaxis=dict(title="Bankroll (€)", gridcolor="#2d333f", zeroline=False),
+    hovermode="x unified",
+)
+st.plotly_chart(fig, use_container_width=True)
 
 left, right = st.columns(2)
 with left:
@@ -140,7 +180,8 @@ with left:
         .groupby("month")["profit"].sum()
         .reset_index()
     )
-    st.bar_chart(monthly.set_index("month"), height=260, color="#bc8cff")
+    monthly = monthly.set_index("month").rename_axis("Month").rename(columns={"profit": "Profit (€)"})
+    st.bar_chart(monthly, height=260, color="#bc8cff", x_label="Month", y_label="Profit (€)")
 with right:
     st.subheader("P&L by league")
     by_league = (
@@ -153,7 +194,14 @@ with right:
     st.dataframe(
         by_league.style.format({"profit": "€{:,.2f}", "staked": "€{:,.2f}", "roi": "{:+.2f}%"}),
         hide_index=True, use_container_width=True,
+        column_config={
+            "roi": st.column_config.Column(
+                "ROI %",
+                help="ROI% = total profit ÷ total staked × 100",
+            ),
+        },
     )
+    st.caption("ROI% = total profit ÷ total staked × 100")
 
 # ---------------------------------------------------------------- breakdowns
 st.subheader("P&L by bet type")
@@ -169,7 +217,14 @@ by_bet["roi"] = by_bet["profit"] / by_bet["staked"] * 100
 st.dataframe(
     by_bet.style.format({"profit": "€{:,.2f}", "staked": "€{:,.2f}", "win_rate": "{:.1f}%", "roi": "{:+.2f}%"}),
     hide_index=True, use_container_width=True,
+    column_config={
+        "roi": st.column_config.Column(
+            "ROI %",
+            help="ROI% = total profit ÷ total staked × 100",
+        ),
+    },
 )
+st.caption("ROI% = total profit ÷ total staked × 100")
 
 # ---------------------------------------------------------------- bet table
 st.subheader("All bets")
