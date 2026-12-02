@@ -65,3 +65,17 @@ def test_v3_engine_bundle_and_inference():
 
     bf_ou = eng.score_buttafuori_ou25(pred, (1.95, 1.93), True)
     assert np.isfinite(bf_ou["score"])
+
+
+def test_scanner_round_lookahead_boundaries():
+    from src.scanner import compute_round_lookahead_days
+
+    # Midweek scans (Mon..Thu) must end on Thursday (weekday=3), never bleeding into Friday (weekday=4)
+    assert compute_round_lookahead_days(0) == 3  # Mon -> Thu
+    assert compute_round_lookahead_days(1) == 2  # Tue -> Thu
+    assert compute_round_lookahead_days(2) == 1  # Wed -> Thu (excludes Friday openers!)
+    assert compute_round_lookahead_days(3) == 0  # Thu -> Thu only
+    # Weekend scans (Fri..Sun) must end on Monday (weekday=7 mod 7), never bleeding into Tuesday
+    assert compute_round_lookahead_days(4) == 3  # Fri -> Mon
+    assert compute_round_lookahead_days(5) == 2  # Sat -> Mon
+    assert compute_round_lookahead_days(6) == 1  # Sun -> Mon

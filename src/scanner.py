@@ -1089,6 +1089,17 @@ def append_v2_audit_rows(audit_rows: List[Dict[str, Any]], csv_path: str = AUDIT
             writer.writerow(r)
 
 
+def compute_round_lookahead_days(weekday: int) -> int:
+    """
+    Exact matchday-round lookahead window in calendar days:
+    - Midweek round (Mon=0..Thu=3): ends Thursday (3 - weekday), never bleeds into Friday.
+    - Weekend round (Fri=4..Sun=6): ends Monday (7 - weekday), never bleeds into Tuesday.
+    """
+    if weekday <= 3:
+        return 3 - weekday
+    return 7 - weekday
+
+
 def run_matchday_scan(
     mode: str = "auto",
     publish: bool = False,
@@ -1114,7 +1125,7 @@ def run_matchday_scan(
 
     current_bankroll = get_current_bankroll()
     print(f"[*] Bankroll Operativo Attivo Rilevato: EUR {current_bankroll:.2f}")
-    print("[*] Sorgente FotMob: API Data v2 (/api/data/leagues & /api/data/matchDetails)")
+    print("[*] Sorgente FotMob: SSR __NEXT_DATA__ (pagine lega & match)")
 
     v3_engine = None
     v2_state_engine = None
@@ -1167,13 +1178,10 @@ def run_matchday_scan(
             continue
         all_m = props['fixtures'].get('allMatches', [])
 
-        weekday = now_dt.weekday()
-        if weekday in (0, 1, 2):
-            max_lookahead = 2
-        elif weekday == 3:
-            max_lookahead = 1
-        else:
-            max_lookahead = 3
+        # Strict matchday round boundaries:
+        # Midweek window (Mon-Thu, weekday 0..3): always ends Thursday (never bleeds into Friday)
+        # Weekend window (Fri-Sun, weekday 4..6): always ends Monday (never bleeds into Tuesday)
+        max_lookahead = compute_round_lookahead_days(now_dt.weekday())
 
         for m in all_m:
             st = m.get('status', {})
