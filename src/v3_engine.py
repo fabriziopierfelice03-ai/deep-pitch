@@ -42,6 +42,34 @@ DEFAULT_V3_BUNDLE_PATH = os.path.join(BASE_DIR, "models", "deep_pitch_v3_bundle.
 
 TOP5_DIVS = ("E0", "I1", "SP1", "D1", "F1")
 FOTMOB_LEAGUE_IDS = {"E0": 47, "I1": 55, "SP1": 87, "D1": 54, "F1": 53}
+FOTMOB_LEAGUE_SLUGS = {
+    "E0": "premier-league",
+    "I1": "serie-a",
+    "SP1": "laliga",
+    "D1": "bundesliga",
+    "F1": "ligue-1",
+}
+
+
+def fetch_fotmob_ssr_page_props(url: str, timeout: int = 15) -> Optional[Dict[str, Any]]:
+    """Fetches a public FotMob SSR page and extracts Next.js __NEXT_DATA__ props.pageProps."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_html = resp.read().decode("utf-8", errors="ignore")
+        m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw_html, re.DOTALL)
+        if not m:
+            return None
+        parsed = json.loads(m.group(1))
+        pp = (parsed.get("props") or {}).get("pageProps")
+        return pp if isinstance(pp, dict) else None
+    except Exception:
+        return None
 
 MOT_COLS = [
     "ex_mot_diff",
@@ -1182,13 +1210,17 @@ class DeepPitchV3Engine:
         new_fm_events = []
 
         for div, lid in FOTMOB_LEAGUE_IDS.items():
-            url = f"https://www.fotmob.com/api/data/leagues?id={lid}&season={urllib.parse.quote('2026/2027')}"
-            try:
-                req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    ldata = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            except Exception:
-                continue
+            slug = FOTMOB_LEAGUE_SLUGS.get(div, "league")
+            ssr_url = f"https://www.fotmob.com/leagues/{lid}/overview/{slug}"
+            ldata = fetch_fotmob_ssr_page_props(ssr_url, timeout=15)
+            if not ldata:
+                url = f"https://www.fotmob.com/api/data/leagues?id={lid}&season={urllib.parse.quote('2026/2027')}"
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        ldata = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                except Exception:
+                    continue
             all_m = (ldata.get("fixtures") or {}).get("allMatches") or (ldata.get("matches") or {}).get("allMatches") or []
             for m in all_m:
                 st = m.get("status") or {}
@@ -1198,22 +1230,28 @@ class DeepPitchV3Engine:
                 if mid is None or int(mid) in ingested_fm:
                     continue
                 utc_t = st.get("utcTime") or ""
-                new_fm_events.append((utc_t[:10], div, int(mid)))
+                purl = str(m.get("pageUrl") or "")
+                new_fm_events.append((utc_t[:10], div, int(mid), purl))
 
         new_fm_events.sort()
         n_fm_updated = 0
         npxg_by_key: Dict[Tuple[str, str, str, str], Tuple[float, float]] = {}
 
-        for mdate, div, mid in new_fm_events:
-            try:
-                req = urllib.request.Request(
-                    f"https://www.fotmob.com/api/data/matchDetails?matchId={mid}",
-                    headers=headers,
-                )
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    md = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            except Exception:
-                continue
+        for mdate, div, mid, purl in new_fm_events:
+            md = None
+            if purl:
+                full_url = f"https://www.fotmob.com{purl}" if purl.startswith("/") else purl
+                md = fetch_fotmob_ssr_page_props(full_url, timeout=15)
+            if md is None:
+                try:
+                    req = urllib.request.Request(
+                        f"https://www.fotmob.com/api/data/matchDetails?matchId={mid}",
+                        headers=headers,
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        md = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                except Exception:
+                    continue
             if not isinstance(md, dict):
                 continue
             ok, nx_pair, h_c, a_c, real_dt = self._ingest_single_fotmob_match(md, div, mid)

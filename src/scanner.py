@@ -52,6 +52,7 @@ from src.v3_engine import (
     PORTFOLIO_CFG,
     bfe_it_net_odds,
     extract_lineup_from_fotmob_match,
+    fetch_fotmob_ssr_page_props,
 )
 from src.injury_lineup import build_match_injury_report, check_injury_trap_guard
 from src.decision_engine import calculate_quarter_kelly
@@ -894,8 +895,12 @@ def parse_past_match(m_info: Dict[str, Any], target_team_name: str) -> Optional[
         except Exception:
             pass
     if not past_data:
-        u = f"https://www.fotmob.com/api/data/matchDetails?matchId={past_mid}"
-        past_data = fetch_json(u)
+        if link:
+            full_link = f"https://www.fotmob.com{link}" if link.startswith("/") else link
+            past_data = fetch_fotmob_ssr_page_props(full_link, timeout=15)
+        if not past_data:
+            u = f"https://www.fotmob.com/api/data/matchDetails?matchId={past_mid}"
+            past_data = fetch_json(u)
         if past_data:
             with open(cache_f, 'w', encoding='utf-8') as f:
                 json.dump(past_data, f)
@@ -1150,8 +1155,11 @@ def run_matchday_scan(
     now_dt = datetime.now(timezone.utc)
 
     for lcode, conf in LEAGUE_CONFIG.items():
-        u = f"https://www.fotmob.com/api/data/leagues?id={conf['fotmob_id']}"
-        data = fetch_json(u)
+        ssr_u = f"https://www.fotmob.com/leagues/{conf['fotmob_id']}/overview/{conf['slug']}"
+        data = fetch_fotmob_ssr_page_props(ssr_u, timeout=15)
+        if not data:
+            u = f"https://www.fotmob.com/api/data/leagues?id={conf['fotmob_id']}"
+            data = fetch_json(u)
         props = extract_page_props(data)
         standings_cache[lcode] = fetch_league_standings(lcode, league_data=props)
         raw_standings_cache[lcode] = extract_raw_standings_rows(props)
@@ -1188,7 +1196,8 @@ def run_matchday_scan(
                         'fotmob_id': str(m.get('id')),
                         'home': m.get('home', {}).get('name'),
                         'away': m.get('away', {}).get('name'),
-                        'time': utc_time
+                        'time': utc_time,
+                        'page_url': str(m.get('pageUrl') or ''),
                     })
             except Exception:
                 pass
@@ -1261,8 +1270,13 @@ def run_matchday_scan(
             except Exception:
                 pass
         if not m_data:
-            u = f"https://www.fotmob.com/api/data/matchDetails?matchId={mid}"
-            m_data = fetch_json(u)
+            page_url = f.get('page_url', '')
+            if page_url:
+                full_m_url = f"https://www.fotmob.com{page_url}" if page_url.startswith('/') else page_url
+                m_data = fetch_fotmob_ssr_page_props(full_m_url, timeout=15)
+            if not m_data:
+                u = f"https://www.fotmob.com/api/data/matchDetails?matchId={mid}"
+                m_data = fetch_json(u)
             if m_data:
                 with open(cache_f, 'w', encoding='utf-8') as fp:
                     json.dump(m_data, fp)
