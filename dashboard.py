@@ -354,8 +354,8 @@ with tab2:
         k2.metric("Sharp Bankroll", _eur(sh_br))
         k3.metric("IT PnL", _eur(it_pnl, signed=True))
         k4.metric("Sharp PnL", _eur(sh_pnl, signed=True))
-        k5.metric("Avg CLV (IT)", _pct(clv_it.mean(), signed=True), f"n={len(clv_it)}")
-        k6.metric("Avg CLV (Sharp)", _pct(clv_sh.mean(), signed=True), f"n={len(clv_sh)}")
+        k5.metric("Avg CLV (IT)", _pct(clv_it.mean(), signed=True), f"n={len(clv_it)}", delta_color="off")
+        k6.metric("Avg CLV (Sharp)", _pct(clv_sh.mean(), signed=True), f"n={len(clv_sh)}", delta_color="off")
 
         # ---- dual bankroll curve
         st.subheader("Dual-track bankroll (IT retail vs Sharp)")
@@ -373,83 +373,87 @@ with tab2:
                 hovertemplate=f"{name} · Bet #%{{x}} → €%{{y:,.2f}}<extra></extra>",
             ))
         max_x = max((len(bdf[c].dropna()) for c in ["Bankroll_IT", "Bankroll_Sharp"]), default=0)
-        fig.update_layout(
-            height=320, margin=dict(l=10, r=10, t=10, b=30),
-            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-            xaxis=dict(title="Bet #", range=[0, max_x], showgrid=False,
-                       zeroline=False, gridcolor="#2d333f"),
-            yaxis=dict(title="Bankroll (€)", gridcolor="#2d333f", zeroline=False),
-            hovermode="x unified", legend=dict(orientation="h", y=1.1),
-        )
-        st.plotly_chart(fig, width="stretch")
+        if max_x > 0:
+            fig.update_layout(
+                height=320, margin=dict(l=10, r=10, t=10, b=30),
+                paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                xaxis=dict(title="Bet #", range=[0, max_x], showgrid=False,
+                           zeroline=False, gridcolor="#2d333f"),
+                yaxis=dict(title="Bankroll (€)", gridcolor="#2d333f", zeroline=False),
+                hovermode="x unified", legend=dict(orientation="h", y=1.1),
+            )
+            st.plotly_chart(fig, width="stretch")
+        else:
+            st.info(f"{len(bopen)} open v3 bet(s) tracked — dual-track equity curves will appear after first settlement.")
 
-        left, right = st.columns(2)
-        with left:
-            st.subheader("Profit by month (IT)")
-            monthly = (
-                bset.assign(month=bset["date_iso"].str[:7])
-                .groupby("month")["Profit_IT"].sum()
-                .reset_index()
-            )
-            monthly = monthly.set_index("month").rename_axis("Month").rename(columns={"Profit_IT": "PnL (€)"})
-            st.bar_chart(monthly, height=260, color="#bc8cff", x_label="Month", y_label="PnL (€)")
-        with right:
-            st.subheader("Avg CLV by month")
-            clv_m = (
-                bset.assign(month=bset["date_iso"].str[:7])
-                .groupby("month")[["Realized_CLV_IT", "Realized_CLV_Sharp"]].mean()
-                .reset_index()
-            )
-            if len(clv_m):
-                clv_m = clv_m.set_index("month").rename_axis("Month")
-                st.line_chart(clv_m, height=260, x_label="Month", y_label="CLV %")
-            else:
-                st.info("CLV columns not settled yet.")
-
-        # ---- breakdown tables
-        st.subheader("Breakdowns (IT track)")
-        roi_note = "ROI% = total profit ÷ total staked × 100"
-        for title, keys in [
-            ("By market", ["Market"]),
-            ("By league", ["League"]),
-            ("By lineup type", ["Lineup_Type"]),
-            ("By selection", ["Bet"]),
-        ]:
-            grp = (
-                bset.groupby(keys, dropna=False)
-                .agg(bets=("Profit_IT", "size"), profit=("Profit_IT", "sum"),
-                     staked=("Stake_Euro", "sum"),
-                     clv_it=("Realized_CLV_IT", "mean"),
-                     clv_sh=("Realized_CLV_Sharp", "mean"))
-                .reset_index()
-                .sort_values("profit", ascending=False)
-            )
-            grp["roi"] = grp["profit"] / grp["staked"] * 100
-            label = keys[0] if len(keys) == 1 else " / ".join(keys)
-            with st.expander(f"{title} ({len(grp)} groups)", expanded=(title == "By market")):
-                st.dataframe(
-                    grp.style.format({
-                        "profit": "€{:,.2f}", "staked": "€{:,.2f}",
-                        "roi": "{:+.2f}%", "clv_it": "{:+.3f}", "clv_sh": "{:+.3f}",
-                    }),
-                    hide_index=True, width="stretch",
-                    column_config={
-                        "roi": st.column_config.Column("ROI %", help=roi_note),
-                        "clv_it": st.column_config.Column("Avg CLV IT %"),
-                        "clv_sh": st.column_config.Column("Avg CLV Sharp %"),
-                    },
+        if len(bset) > 0:
+            left, right = st.columns(2)
+            with left:
+                st.subheader("Profit by month (IT)")
+                monthly = (
+                    bset.assign(month=bset["date_iso"].str[:7])
+                    .groupby("month")["Profit_IT"].sum()
+                    .reset_index()
                 )
-                st.caption(roi_note)
+                monthly = monthly.set_index("month").rename_axis("Month").rename(columns={"Profit_IT": "PnL (€)"})
+                st.bar_chart(monthly, height=260, color="#bc8cff", x_label="Month", y_label="PnL (€)")
+            with right:
+                st.subheader("Avg CLV by month")
+                clv_m = (
+                    bset.assign(month=bset["date_iso"].str[:7])
+                    .groupby("month")[["Realized_CLV_IT", "Realized_CLV_Sharp"]].mean()
+                    .dropna(how="all")
+                    .reset_index()
+                )
+                if len(clv_m):
+                    clv_m = clv_m.set_index("month").rename_axis("Month")
+                    st.line_chart(clv_m, height=260, x_label="Month", y_label="CLV %")
+                else:
+                    st.info("CLV columns not settled yet.")
+
+            # ---- breakdown tables
+            st.subheader("Breakdowns (IT track)")
+            roi_note = "ROI% = total profit ÷ total staked × 100"
+            for title, keys in [
+                ("By market", ["Market"]),
+                ("By league", ["League"]),
+                ("By lineup type", ["Lineup_Type"]),
+                ("By selection", ["Bet"]),
+            ]:
+                grp = (
+                    bset.groupby(keys, dropna=False)
+                    .agg(bets=("Profit_IT", "size"), profit=("Profit_IT", "sum"),
+                         staked=("Stake_Euro", "sum"),
+                         clv_it=("Realized_CLV_IT", "mean"),
+                         clv_sh=("Realized_CLV_Sharp", "mean"))
+                    .reset_index()
+                    .sort_values("profit", ascending=False)
+                )
+                grp["roi"] = grp["profit"] / grp["staked"] * 100
+                with st.expander(f"{title} ({len(grp)} groups)", expanded=(title == "By market")):
+                    st.dataframe(
+                        grp.style.format({
+                            "profit": "€{:,.2f}", "staked": "€{:,.2f}",
+                            "roi": "{:+.2f}%", "clv_it": "{:+.2f}", "clv_sh": "{:+.2f}",
+                        }, na_rep="—"),
+                        hide_index=True, width="stretch",
+                        column_config={
+                            "roi": st.column_config.Column("ROI %", help=roi_note),
+                            "clv_it": st.column_config.Column("Avg CLV IT %"),
+                            "clv_sh": st.column_config.Column("Avg CLV Sharp %"),
+                        },
+                    )
+                    st.caption(roi_note)
 
         # ---- all bets table
         st.subheader("All benchmark bets")
         bc1, bc2, bc3, bc4, bc5 = st.columns([1, 1, 1, 1, 1.4])
         bmkts = ["All"] + sorted(bdf["Market"].dropna().unique().tolist())
-        b_f_market = bc1.selectbox("Market", bmkts)
-        b_f_league = bc2.selectbox("League", ["All"] + sorted(bdf["League"].dropna().unique().tolist()))
-        b_f_lineup = bc3.selectbox("Lineup", ["All"] + sorted(bdf["Lineup_Type"].dropna().unique().tolist()))
-        b_f_result = bc4.selectbox("Result", ["All", "win", "loss", "push", "open"])
-        b_f_search = bc5.text_input("Search match")
+        b_f_market = bc1.selectbox("Market", bmkts, key="bench_market")
+        b_f_league = bc2.selectbox("League", ["All"] + sorted(bdf["League"].dropna().unique().tolist()), key="bench_league")
+        b_f_lineup = bc3.selectbox("Lineup", ["All"] + sorted(bdf["Lineup_Type"].dropna().unique().tolist()), key="bench_lineup")
+        b_f_result = bc4.selectbox("Result", ["All", "win", "loss", "push", "open"], key="bench_result")
+        b_f_search = bc5.text_input("Search match", key="bench_search")
 
         bview = bdf.copy()
         if b_f_market != "All":
