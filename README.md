@@ -4,6 +4,7 @@
 
 ### 5-Layer Probabilistic Football Pricing (`1X2` + `Over/Under 2.5`), Player-Level Priors, Causal Meta-Labeling & C++20 In-Play Bellman RL
 
+[![Live Dashboard](https://img.shields.io/badge/Live%20Dashboard-Streamlit%20App-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)](https://deep-pitch-v3.streamlit.app/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Pure NumPy/SciPy](https://img.shields.io/badge/Inference-Zero%20PyTorch%2FLGBM%20(1.09%20MB)-2ea043?style=flat-square)](#architecture-5-layer-probabilistic-pipeline)
@@ -12,6 +13,8 @@
 [![Live Sentinel C++20](https://img.shields.io/badge/Live%20Sentinel-C%2B%2B20%20Marco%20M5%20(7%C2%B5s)-00599C?style=flat-square&logo=cplusplus&logoColor=white)](#in-play-execution-live-sentinel-c20--marco-live-m5)
 
 *Strictly zero-leakage probabilistic pricing & adverse-selection filtering across Europe's Top-5 football leagues (`E0`, `I1`, `SP1`, `D1`, `F1`), validated across 7 consecutive seasons (`11,520` OOS/Blind matches) and coupled with a private `C++20` in-play Model-Based Reinforcement Learning execution engine.*
+
+**[Open Live Tracking & v3 Benchmarks Dashboard ->](https://deep-pitch-v3.streamlit.app/)**
 
 </div>
 
