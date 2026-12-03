@@ -79,3 +79,31 @@ def test_scanner_round_lookahead_boundaries():
     assert compute_round_lookahead_days(4) == 3  # Fri -> Mon
     assert compute_round_lookahead_days(5) == 2  # Sat -> Mon
     assert compute_round_lookahead_days(6) == 1  # Sun -> Mon
+
+
+def test_benchmark_v3_auto_settles_from_tracking_csv(tmp_path):
+    from src.settle_matches import settle_benchmark_v3
+
+    tr = tmp_path / "tracking.csv"
+    tr.write_text(
+        "Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_euro,Result,Profit,Bankroll\n"
+        "02/12/26,E0,AFC Bournemouth-Brighton & Hove Albion,X,3.85,27.2%,3.68,4.61,4.63,X,+13.20,1158.13\n",
+        encoding="utf-8",
+    )
+    bm = tmp_path / "benchmark.csv"
+    bm.write_text(
+        "Date,League,Match,Market,Bet,Lineup_Type,Model_Prob,Fair_Odds,ADM_Best_Odds,ADM_Book,BFE_IT_Net_Odds,Sharp_Odds,Exec_Odds,Match_Vig_Perc,EV_Perc,Buttafuori_Score,Stake_Euro,Result,Closing_Fair_Prob,Realized_CLV_IT,Realized_CLV_Sharp,Profit_IT,Bankroll_IT,Profit_Sharp,Bankroll_Sharp\n"
+        "02/12/26,E0,AFC Bournemouth-Brighton & Hove Albion,1X2,X,predicted,27.17%,3.680,3.85,Unibet,3.407,3.520,3.850,1.90,4.61,+0.0033,4.63,,,,,,,,\n",
+        encoding="utf-8",
+    )
+
+    updated = settle_benchmark_v3(
+        csv_path=str(bm),
+        feed_ticks=[],
+        fd_index={},
+        dry_run=False,
+        tracking_csv_path=str(tr),
+    )
+    assert updated == 1
+    lines = bm.read_text(encoding="utf-8").strip().splitlines()
+    assert ",X,,,,+13.20,1013.20,+11.67,1011.67" in lines[1]

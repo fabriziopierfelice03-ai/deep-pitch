@@ -1812,14 +1812,27 @@ def run_matchday_scan(
         print("\n==========================================================================")
         print("          PUBBLICAZIONE AUTOMATICA & SINCRONIZZAZIONE (--publish)")
         print("==========================================================================")
+        bench_backfilled = 0
+        if (not t45m) and engine == "v3":
+            try:
+                from src.settle_matches import settle_open_matches
+                bench_backfilled = settle_open_matches(
+                    csv_path=TRACKING_CSV,
+                    dry_run=False,
+                    refresh_fd=True,
+                    auto_push=False,
+                )
+            except Exception as e:
+                print(f"[WARN] Auto-settlement benchmark pre-publish saltato: {e}")
+
         target_csv = TRACKING_T45M_CSV if t45m else TRACKING_CSV
         newly_added = append_bets_to_tracking(all_official_bets, target_csv)
         pushed_files = [target_csv]
-        if (not t45m) and engine == "v3" and all_official_bets:
-            added_bench = append_bets_to_benchmark_v3(all_official_bets, BENCHMARK_V3_CSV)
-            if added_bench > 0:
+        if (not t45m) and engine == "v3":
+            added_bench = append_bets_to_benchmark_v3(all_official_bets, BENCHMARK_V3_CSV) if all_official_bets else 0
+            if (added_bench > 0 or bench_backfilled > 0) and os.path.exists(BENCHMARK_V3_CSV):
                 pushed_files.append(BENCHMARK_V3_CSV)
-        if newly_added:
+        if newly_added or bench_backfilled > 0:
             git_commit_and_push(pushed_files, len(newly_added))
         if not t45m or newly_added:
             send_telegram_scan_digest(newly_added, current_bankroll, res)

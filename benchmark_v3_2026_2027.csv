@@ -1,3 +1,3 @@
 Date,League,Match,Market,Bet,Lineup_Type,Model_Prob,Fair_Odds,ADM_Best_Odds,ADM_Book,BFE_IT_Net_Odds,Sharp_Odds,Exec_Odds,Match_Vig_Perc,EV_Perc,Buttafuori_Score,Stake_Euro,Result,Closing_Fair_Prob,Realized_CLV_IT,Realized_CLV_Sharp,Profit_IT,Bankroll_IT,Profit_Sharp,Bankroll_Sharp
-02/12/26,E0,AFC Bournemouth-Brighton & Hove Albion,1X2,X,predicted,27.17%,3.680,3.85,Unibet,3.407,3.520,3.850,1.90,4.61,+0.0033,4.63,,,,,,,,
-02/12/26,SP1,Barcelona-Atlético Madrid,1X2,1,predicted,73.66%,1.360,1.40,Betway,1.392,1.410,1.400,2.90,3.13,+0.0199,22.37,,,,,,,,
+02/12/26,E0,AFC Bournemouth-Brighton & Hove Albion,1X2,X,predicted,27.17%,3.680,3.85,Unibet,3.407,3.520,3.850,1.90,4.61,+0.0033,4.63,X,27.72%,+6.73%,-2.42%,+13.20,1013.20,+11.67,1011.67
+02/12/26,SP1,Barcelona-Atlético Madrid,1X2,1,predicted,73.66%,1.360,1.40,Betway,1.392,1.410,1.400,2.90,3.13,+0.0199,22.37,1,68.16%,-4.57%,-3.89%,+8.95,1022.15,+9.17,1020.84

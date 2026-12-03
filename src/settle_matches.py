@@ -283,6 +283,49 @@ def _resolve_score(
     return None, None, None
 
 
+def _load_tracking_settled_index(csv_path: str = TRACKING_CSV) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
+    """
+    Indexes already-settled rows from tracking_2026_2027.csv so benchmark_v3_2026_2027.csv
+    can be settled immediately at Full Time (even before football-data.co.uk publishes closing odds).
+    """
+    idx: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
+    if not os.path.exists(csv_path):
+        return idx
+    try:
+        with open(csv_path, "r", encoding="utf-8", errors="ignore") as f:
+            reader = csv.reader(f)
+            next(reader, None)
+            for r in reader:
+                if len(r) < 11:
+                    continue
+                res = r[9].strip()
+                prof = r[10].strip()
+                if not res:
+                    continue
+                key = (r[0].strip(), r[1].strip(), r[2].strip(), r[3].strip())
+                idx[key] = {"result": res, "profit": prof}
+    except Exception:
+        pass
+    return idx
+
+
+def _eval_bet_from_result_label(bet_col: str, result_label: str) -> Optional[bool]:
+    b = bet_col.strip()
+    r = result_label.strip()
+    if r in ("1", "X", "2"):
+        if b in ("1", "X", "2"):
+            return b == r
+        if b == "1X":
+            return r in ("1", "X")
+        if b == "X2":
+            return r in ("X", "2")
+        if b == "12":
+            return r in ("1", "2")
+    if r in ("Over 2.5", "Under 2.5") and b in ("Over 2.5", "Under 2.5"):
+        return b == r
+    return None
+
+
 def settle_benchmark_v3(
     csv_path: str = BENCHMARK_V3_CSV,
     feed_ticks: Optional[List[Dict[str, Any]]] = None,
@@ -290,6 +333,7 @@ def settle_benchmark_v3(
     manual_match: Optional[str] = None,
     manual_score: Optional[str] = None,
     dry_run: bool = False,
+    tracking_csv_path: str = TRACKING_CSV,
 ) -> int:
     """Settles open rows in benchmark_v3_2026_2027.csv and backfills Closing_Fair_Prob & Realized CLV."""
     if not os.path.exists(csv_path):
@@ -305,6 +349,7 @@ def settle_benchmark_v3(
 
     ticks = feed_ticks if feed_ticks is not None else load_live_feed()
     fdi = fd_index if fd_index is not None else load_fd_2627_closing_index()
+    tracking_idx = _load_tracking_settled_index(tracking_csv_path)
 
     updated = 0
     for row in rows:
@@ -327,12 +372,31 @@ def settle_benchmark_v3(
 
         if need_result and hs is not None and as_ is not None:
             actual_res, won = evaluate_bet_outcome(bet_col, hs, as_)
+            if bet_col in ("Over 2.5", "Under 2.5"):
+                actual_res = "Over 2.5" if (hs + as_) >= 3 else "Under 2.5"
             row["Result"] = actual_res
             prof_it = round(stake_val * (exec_odds - 1.0), 2) if won else round(-stake_val, 2)
             prof_sh = round(stake_val * (sharp_odds - 1.0), 2) if won else round(-stake_val, 2)
             row["Profit_IT"] = f"+{prof_it:.2f}" if prof_it >= 0 else f"{prof_it:.2f}"
             row["Profit_Sharp"] = f"+{prof_sh:.2f}" if prof_sh >= 0 else f"{prof_sh:.2f}"
             updated += 1
+        elif need_result:
+            tr_rec = tracking_idx.get((date_col, league_col, match_col, bet_col))
+            if tr_rec is not None:
+                res_lbl = tr_rec["result"]
+                won_opt = _eval_bet_from_result_label(bet_col, res_lbl)
+                if won_opt is not None:
+                    row["Result"] = res_lbl
+                    prof_it = round(stake_val * (exec_odds - 1.0), 2) if won_opt else round(-stake_val, 2)
+                    prof_sh = round(stake_val * (sharp_odds - 1.0), 2) if won_opt else round(-stake_val, 2)
+                    row["Profit_IT"] = f"+{prof_it:.2f}" if prof_it >= 0 else f"{prof_it:.2f}"
+                    row["Profit_Sharp"] = f"+{prof_sh:.2f}" if prof_sh >= 0 else f"{prof_sh:.2f}"
+                    updated += 1
+                elif res_lbl in ("GREENBOOK", "REDBOOK") and tr_rec.get("profit"):
+                    row["Result"] = res_lbl
+                    row["Profit_IT"] = tr_rec["profit"]
+                    row["Profit_Sharp"] = tr_rec["profit"]
+                    updated += 1
 
         if need_clv and fd_rec is not None:
             p_cl = None
@@ -381,6 +445,7 @@ def settle_open_matches(
     manual_score: Optional[str] = None,
     dry_run: bool = False,
     refresh_fd: bool = True,
+    auto_push: bool = True,
 ) -> int:
     """
     Scans tracking CSV for open matches and settles them.
@@ -441,14 +506,6 @@ def settle_open_matches(
                     f"  - {match_col} ({home_score}-{away_score} FT): Esito {actual_res} | Pre {bet_col} @ {odds_val} | {verdict} ({prof_str} EUR)"
                 )
 
-    bench_updated = settle_benchmark_v3(
-        BENCHMARK_V3_CSV, feed_ticks, fd_index, manual_match, manual_score, dry_run=dry_run
-    )
-
-    if settled_count == 0 and bench_updated == 0:
-        print("[INFO] Nessun match da liquidare (tutti i match sono gia' chiusi o non ancora finiti).")
-        return 0
-
     if settled_count > 0:
         rechain_bankroll(rows)
         print(f"\n[SETTLE] Liquidati con successo {settled_count} match:")
@@ -460,7 +517,21 @@ def settle_open_matches(
                 writer.writerows(rows)
             print(f"\n[OK] File aggiornato salvato con successo: {csv_path}")
 
-    if not dry_run and (settled_count > 0 or bench_updated > 0):
+    bench_updated = settle_benchmark_v3(
+        BENCHMARK_V3_CSV,
+        feed_ticks,
+        fd_index,
+        manual_match,
+        manual_score,
+        dry_run=dry_run,
+        tracking_csv_path=csv_path,
+    )
+
+    if settled_count == 0 and bench_updated == 0:
+        print("[INFO] Nessun match da liquidare (tutti i match sono gia' chiusi o non ancora finiti).")
+        return 0
+
+    if auto_push and not dry_run and (settled_count > 0 or bench_updated > 0):
         try:
             to_add = [os.path.basename(csv_path)]
             if os.path.exists(BENCHMARK_V3_CSV):
@@ -488,6 +559,7 @@ def main():
     parser.add_argument("--rechain", action="store_true", help="Ricalcola la catena del bankroll sull'intero file CSV")
     parser.add_argument("--dry-run", action="store_true", help="Mostra l'anteprima senza scrivere su file")
     parser.add_argument("--no-refresh", action="store_true", help="Non scaricare gli aggiornamenti da football-data")
+    parser.add_argument("--no-push", action="store_true", help="Salva su disco senza eseguire git commit/push")
     args = parser.parse_args()
 
     if args.rechain:
@@ -510,6 +582,7 @@ def main():
         manual_score=args.score,
         dry_run=args.dry_run,
         refresh_fd=(not args.no_refresh),
+        auto_push=(not args.no_push),
     )
 
 
