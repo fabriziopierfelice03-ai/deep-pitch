@@ -364,6 +364,7 @@ def send_telegram_scan_digest(new_bets: List[Dict[str, Any]], bankroll: float, s
         kelly_label = "Quarter-Kelly"
 
     ev_rule_h = html.escape(ev_rule)
+    blocked_lbl = "Bloccati dal Buttafuori (Layer 5)" if eng == "v3" else "Trappole infortuni bloccate"
     if not new_bets:
         chunks = [
             f"🎯 <b>DEEP PITCH {html.escape(eng_display)} | SCANSIONE PRE-MATCH COMPLETATA</b>\n"
@@ -371,7 +372,7 @@ def send_telegram_scan_digest(new_bets: List[Dict[str, Any]], bankroll: float, s
             f"📅 Scansione: <b>{now_str}</b>\n"
             f"💰 Bankroll Attivo: <b>€{bankroll:.2f}</b>\n"
             f"🔍 Match analizzati: <b>{scan_summary.get('evaluated_fixtures', 0)}</b> (Top 5 Leghe)\n"
-            f"🛡️ Trappole infortuni bloccate: <b>{scan_summary.get('traps_blocked', 0)}</b>\n"
+            f"🛡️ {blocked_lbl}: <b>{scan_summary.get('traps_blocked', 0)}</b>\n"
             f"ℹ️ <b>Nessuna nuova value bet identificata ({ev_rule_h})</b> per questo turno.\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"🛡️ <i>Nessun rischio assunto. Capitale preservato al 100%.</i>"
@@ -383,7 +384,7 @@ def send_telegram_scan_digest(new_bets: List[Dict[str, Any]], bankroll: float, s
             f"📅 Scansione: <b>{now_str}</b>\n"
             f"💰 Bankroll Attivo: <b>€{bankroll:.2f}</b>\n"
             f"🔍 Match analizzati: <b>{scan_summary.get('evaluated_fixtures', 0)}</b> (Top 5 Leghe)\n"
-            f"🛡️ Trappole infortuni bloccate: <b>{scan_summary.get('traps_blocked', 0)}</b>\n"
+            f"🛡️ {blocked_lbl}: <b>{scan_summary.get('traps_blocked', 0)}</b>\n"
             f"✨ Nuove selezioni qualificate ({ev_rule_h}): <b>{len(new_bets)}</b>\n\n"
         )
         footer = (
