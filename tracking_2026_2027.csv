@@ -112,11 +112,11 @@ Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_e
 28/11/26,E0,Ipswich Town-Aston Villa,Under 2.5,2.50,41.0%,2.44,2.56,4.66,Over 2.5,-4.66,1144.93
 02/12/26,E0,AFC Bournemouth-Brighton & Hove Albion,X,3.85,27.2%,3.68,4.61,4.63,X,+13.20,1158.13
 02/12/26,SP1,Barcelona-Atlético Madrid,1,1.40,73.7%,1.36,3.13,22.37,1,+8.95,1167.08
-06/12/26,E0,Newcastle United-Sunderland,X,3.90,28.5%,3.50,11.32,11.39,,,
+06/12/26,E0,Newcastle United-Sunderland,X,3.90,28.5%,3.50,11.32,11.39,2,-11.39,1155.69
 06/12/26,SP1,Getafe-Valencia,2,3.30,33.5%,2.99,10.52,13.34,,,
-05/12/26,E0,Manchester United-Coventry City,2,5.70,19.3%,5.19,9.89,6.14,1,-6.14,1160.94
+05/12/26,E0,Manchester United-Coventry City,2,5.70,19.3%,5.19,9.89,6.14,1,-6.14,1149.55
 06/12/26,D1,Elversberg-VfB Stuttgart,X,4.33,24.9%,4.02,7.60,6.66,,,
-05/12/26,E0,Chelsea-Liverpool,2,2.10,50.3%,1.99,5.72,15.18,1,-15.18,1145.76
-05/12/26,SP1,Villarreal-Real Sociedad,1,1.83,57.1%,1.75,4.55,15.98,1,+13.26,1159.02
-05/12/26,I1,Napoli-Lecce,1,1.36,75.4%,1.33,2.57,20.81,2,-20.81,1138.21
-06/12/26,E0,Newcastle United-Sunderland,Under 2.5,2.04,53.1%,1.88,8.29,11.63,,,
+05/12/26,E0,Chelsea-Liverpool,2,2.10,50.3%,1.99,5.72,15.18,1,-15.18,1134.37
+05/12/26,SP1,Villarreal-Real Sociedad,1,1.83,57.1%,1.75,4.55,15.98,1,+13.26,1147.63
+05/12/26,I1,Napoli-Lecce,1,1.36,75.4%,1.33,2.57,20.81,2,-20.81,1126.82
+06/12/26,E0,Newcastle United-Sunderland,Under 2.5,2.04,53.1%,1.88,8.29,11.63,2,+12.10,1138.92
