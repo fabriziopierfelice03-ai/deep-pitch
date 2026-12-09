@@ -107,3 +107,56 @@ def test_benchmark_v3_auto_settles_from_tracking_csv(tmp_path):
     assert updated == 1
     lines = bm.read_text(encoding="utf-8").strip().splitlines()
     assert ",X,,,,+13.20,1013.20,+11.67,1011.67" in lines[1]
+
+
+def test_ou25_closing_clv_fallback_when_pinnacle_missing(tmp_path, monkeypatch):
+    from src import settle_matches as sm
+
+    fd_dir = tmp_path / "fd_cache"
+    fd_dir.mkdir()
+    (fd_dir / "2627_E0.csv").write_text(
+        "Date,HomeTeam,AwayTeam,FTHG,FTAG,BFECH,BFECD,BFECA,BFEC>2.5,BFEC<2.5\n"
+        "06/12/2026,Newcastle,Sunderland,0,1,1.80,3.80,4.80,2.10,1.80\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sm, "FD_CACHE_DIR", str(fd_dir))
+    idx = sm.load_fd_2627_closing_index()
+    rec = sm._lookup_fd_record(idx, "E0", "06/12/26", "Newcastle United-Sunderland")
+    assert rec is not None
+    assert rec["p_close_o25"] is not None
+    # devig_two_way(2.10, 1.80): po = (1/2.10) / (1/2.10 + 1/1.80) = 1.80 / 3.90 = 0.461538...
+    assert abs(rec["p_close_o25"] - (1.80 / 3.90)) < 1e-6
+
+
+def test_telegram_scan_digest_v3_formats_without_error(monkeypatch):
+    from src import scanner as sc
+
+    sent = []
+    monkeypatch.setattr(sc, "get_telegram_credentials", lambda: ("fake_tok", "fake_chat"))
+    monkeypatch.setattr(sc, "_post_telegram_message", lambda tok, cid, txt, parse_mode="HTML": sent.append(txt) or True)
+
+    ok_empty = sc.send_telegram_scan_digest([], 1162.94, {"engine": "v3", "evaluated_fixtures": 0, "traps_blocked": 0})
+    assert ok_empty is True
+    assert len(sent) == 1
+    assert "Bloccati dal Buttafuori (Layer 5)" in sent[0]
+
+    ok_nonempty = sc.send_telegram_scan_digest(
+        [{
+            "match_clean": "Inter-Milan",
+            "league": "I1",
+            "date_csv": "12/12/26",
+            "selection": "1",
+            "bookmaker_odds": 2.10,
+            "fair_odds": 1.95,
+            "model_prob": 51.3,
+            "ev_perc": 7.73,
+            "stake_eur": 15.0,
+            "applied_fraction": 1.29,
+            "best_bookmakers": "bet365",
+        }],
+        1162.94,
+        {"engine": "v3", "evaluated_fixtures": 10, "traps_blocked": 4},
+    )
+    assert ok_nonempty is True
+    assert len(sent) == 2
+    assert "Inter-Milan" in sent[1]

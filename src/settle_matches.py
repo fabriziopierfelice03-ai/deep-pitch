@@ -196,11 +196,15 @@ def load_fd_2627_closing_index() -> Dict[Tuple[str, str, str], List[Dict[str, An
                 if p_close_1x2 is None:
                     p_close_1x2 = devig_shin_single(_gf("AvgCH"), _gf("AvgCD"), _gf("AvgCA"))
 
-                p_close_o25 = devig_two_way(_gf("PC>2.5"), _gf("PC<2.5"))
-                if p_close_o25 is None:
-                    p_close_o25 = devig_two_way(_gf("BFEC>2.5"), _gf("BFEC<2.5"))
-                if p_close_o25 is None:
-                    p_close_o25 = devig_two_way(_gf("AvgC>2.5"), _gf("AvgC<2.5"))
+                def _valid_p(val: Any) -> bool:
+                    return val is not None and isinstance(val, (int, float)) and val == val and 0.01 < float(val) < 0.99
+
+                p_close_o25 = None
+                for k_o, k_u in (("PC>2.5", "PC<2.5"), ("BFEC>2.5", "BFEC<2.5"), ("AvgC>2.5", "AvgC<2.5"), ("B365C>2.5", "B365C<2.5")):
+                    cand_p = devig_two_way(_gf(k_o), _gf(k_u))
+                    if _valid_p(cand_p):
+                        p_close_o25 = float(cand_p)
+                        break
 
                 ht_c = canon_team(row.get("HomeTeam", ""))
                 at_c = canon_team(row.get("AwayTeam", ""))

@@ -364,7 +364,7 @@ def send_telegram_scan_digest(new_bets: List[Dict[str, Any]], bankroll: float, s
         kelly_label = "Quarter-Kelly"
 
     ev_rule_h = html.escape(ev_rule)
-    blocked_lbl = "Bloccati dal Buttafuori (Layer 5)" if eng == "v3" else "Trappole infortuni bloccate"
+    blocked_lbl = "Bloccati dal Buttafuori (Layer 5)" if eng_tag == "V3" else "Trappole infortuni bloccate"
     if not new_bets:
         chunks = [
             f"🎯 <b>DEEP PITCH {html.escape(eng_display)} | SCANSIONE PRE-MATCH COMPLETATA</b>\n"
