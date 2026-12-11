@@ -1,6 +1,10 @@
 __pycache__/
 *.pyc
 .env
+*.env
+bot.env
+*.secret
+secrets.json
 venv/
 env/
 matches_enriched_xg_top5_2014_2026.csv
