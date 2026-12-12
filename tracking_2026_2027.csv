@@ -120,11 +120,11 @@ Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_e
 05/12/26,SP1,Villarreal-Real Sociedad,1,1.83,57.1%,1.75,4.55,15.98,1,+13.26,1171.65
 05/12/26,I1,Napoli-Lecce,1,1.36,75.4%,1.33,2.57,20.81,2,-20.81,1150.84
 06/12/26,E0,Newcastle United-Sunderland,Under 2.5,2.04,53.1%,1.88,8.29,11.63,Under 2.5,+12.10,1162.94
-12/12/26,I1,Cagliari-Venezia,2,2.80,40.0%,2.50,11.98,19.35,,,
+12/12/26,I1,Cagliari-Venezia,2,2.80,40.0%,2.50,11.98,19.35,X,-19.35,1143.59
 12/12/26,I1,Lecce-Sassuolo,2,2.70,39.4%,2.54,6.45,11.03,,,
 13/12/26,D1,Mainz 05-Freiburg,X,3.60,29.4%,3.40,5.73,6.41,,,
 13/12/26,SP1,Deportivo A Coruña-Athletic Club,2,2.25,46.9%,2.13,5.44,12.64,,,
-11/12/26,I1,Udinese-Frosinone,2,2.25,46.4%,2.16,4.38,10.19,2,+12.74,1175.68
+11/12/26,I1,Udinese-Frosinone,2,2.25,46.4%,2.16,4.38,10.19,2,+12.74,1156.33
 13/12/26,E0,Crystal Palace-Manchester United,2,2.10,49.5%,2.02,3.92,10.35,,,
 12/12/26,F1,Paris Saint-Germain-Paris FC,1,1.47,70.1%,1.43,3.04,18.78,,,
 14/12/26,I1,Juventus-Monza,1,1.42,72.3%,1.38,2.63,18.17,,,
