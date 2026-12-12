@@ -14,6 +14,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -218,17 +219,41 @@ def load_fd_2627_closing_index() -> Dict[Tuple[str, str, str], List[Dict[str, An
     return index
 
 
+_INTERNAL_HYPHEN_PREFIX_RE = re.compile(
+    r"(?i)\b(saint|st|clermont|brent|west|mid|al|el)-(?=[a-z\u00c0-\u024f])"
+)
+
+
+def split_match_teams(match_str: str) -> Optional[Tuple[str, str]]:
+    """Split 'Home-Away' safely even when a team name contains a hyphen (e.g. Paris Saint-Germain-Paris FC)."""
+    if not match_str:
+        return None
+    if " - " in match_str:
+        left, right = match_str.split(" - ", 1)
+        return left.strip(), right.strip()
+    sentinel = "\x00"
+    protected = _INTERNAL_HYPHEN_PREFIX_RE.sub(lambda m: f"{m.group(1)}{sentinel}", match_str)
+    parts = protected.split("-")
+    if len(parts) == 2:
+        return parts[0].replace(sentinel, "-").strip(), parts[1].replace(sentinel, "-").strip()
+    if len(parts) > 2:
+        left = "-".join(parts[:-1]).replace(sentinel, "-").strip()
+        right = parts[-1].replace(sentinel, "-").strip()
+        return left, right
+    return None
+
+
 def _lookup_fd_record(
     fd_index: Dict[Tuple[str, str, str], List[Dict[str, Any]]],
     league: str,
     date_ddmmyy: str,
     match_str: str,
 ) -> Optional[Dict[str, Any]]:
-    teams = match_str.split("-")
-    if len(teams) != 2:
+    teams = split_match_teams(match_str)
+    if teams is None:
         return None
-    ht_c = canon_team(teams[0].strip())
-    at_c = canon_team(teams[1].strip())
+    ht_c = canon_team(teams[0])
+    at_c = canon_team(teams[1])
     cands = fd_index.get((league.strip(), ht_c, at_c), [])
     if not cands:
         return None
@@ -270,10 +295,10 @@ def _resolve_score(
                     pass
 
     if feed_ticks:
-        teams = match_col.split("-")
-        if len(teams) == 2:
-            h_name = teams[0].strip().lower()
-            a_name = teams[1].strip().lower()
+        teams = split_match_teams(match_col)
+        if teams is not None:
+            h_name = teams[0].lower()
+            a_name = teams[1].lower()
             for tick in feed_ticks:
                 th = str(tick.get("home", "")).strip().lower()
                 ta = str(tick.get("away", "")).strip().lower()

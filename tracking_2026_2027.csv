@@ -126,9 +126,9 @@ Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_e
 13/12/26,SP1,Deportivo A Coruña-Athletic Club,2,2.25,46.9%,2.13,5.44,12.64,,,
 11/12/26,I1,Udinese-Frosinone,2,2.25,46.4%,2.16,4.38,10.19,2,+12.74,1156.33
 13/12/26,E0,Crystal Palace-Manchester United,2,2.10,49.5%,2.02,3.92,10.35,,,
-12/12/26,F1,Paris Saint-Germain-Paris FC,1,1.47,70.1%,1.43,3.04,18.78,,,
+12/12/26,F1,Paris Saint-Germain-Paris FC,1,1.47,70.1%,1.43,3.04,18.78,1,+8.83,1165.16
 14/12/26,I1,Juventus-Monza,1,1.42,72.3%,1.38,2.63,18.17,,,
-12/12/26,E0,Ipswich Town-Newcastle United,Under 2.5,2.20,48.8%,2.05,7.32,8.86,Over 2.5,-8.86,1147.47
+12/12/26,E0,Ipswich Town-Newcastle United,Under 2.5,2.20,48.8%,2.05,7.32,8.86,Over 2.5,-8.86,1156.30
 12/12/26,I1,Como-Bologna,Under 2.5,2.10,51.0%,1.96,7.16,9.47,,,
 13/12/26,SP1,Atlético Madrid-Valencia,Under 2.5,2.28,46.4%,2.16,5.74,6.52,,,
 12/12/26,E0,Manchester City-Chelsea,Under 2.5,3.00,35.1%,2.85,5.39,3.92,,,

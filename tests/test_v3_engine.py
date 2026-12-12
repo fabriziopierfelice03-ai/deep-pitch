@@ -160,3 +160,14 @@ def test_telegram_scan_digest_v3_formats_without_error(monkeypatch):
     assert ok_nonempty is True
     assert len(sent) == 2
     assert "Inter-Milan" in sent[1]
+
+
+def test_split_match_teams_handles_hyphenated_names():
+    from src.settle_matches import split_match_teams
+
+    assert split_match_teams("Paris Saint-Germain-Paris FC") == ("Paris Saint-Germain", "Paris FC")
+    assert split_match_teams("Paris FC-Paris Saint-Germain") == ("Paris FC", "Paris Saint-Germain")
+    assert split_match_teams("Paris Saint-Germain-AS Saint-Étienne") == ("Paris Saint-Germain", "AS Saint-Étienne")
+    assert split_match_teams("Cagliari-Venezia") == ("Cagliari", "Venezia")
+    assert split_match_teams("Paris Saint-Germain - Paris FC") == ("Paris Saint-Germain", "Paris FC")
+
