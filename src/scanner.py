@@ -53,6 +53,7 @@ from src.v3_engine import (
     bfe_it_net_odds,
     extract_lineup_from_fotmob_match,
     fetch_fotmob_ssr_page_props,
+    format_ah_bet_label,
 )
 from src.injury_lineup import build_match_injury_report, check_injury_trap_guard
 from src.decision_engine import calculate_quarter_kelly
@@ -225,7 +226,12 @@ def append_bets_to_benchmark_v3(qualified_bets: List[Dict[str, Any]], csv_path: 
             continue
         existing.add(key)
 
-        market_lbl = "OU2.5" if sel in ("Over 2.5", "Under 2.5") else "1X2"
+        if sel in ("Over 2.5", "Under 2.5"):
+            market_lbl = "OU2.5"
+        elif sel.upper().startswith("AH "):
+            market_lbl = "AH"
+        else:
+            market_lbl = "1X2"
         bfe_val = b.get("bfe_net_odds")
         sharp_val = b.get("sharp_odds")
         adm_val = b.get("adm_best_odds", b.get("bookmaker_odds"))
@@ -278,7 +284,7 @@ def git_commit_and_push(csv_paths: List[str], count: int = 0) -> bool:
         if not rel_files:
             return False
         subprocess.run(["git", "-C", repo_dir, "add"] + rel_files, check=True)
-        msg = f"scan(v3): auto-added {count} new qualified picks for upcoming matchday"
+        msg = f"scan(v3.1): auto-added {count} new qualified picks for upcoming matchday"
         subprocess.run(["git", "-C", repo_dir, "commit", "-m", msg], check=True)
         subprocess.run(["git", "-C", repo_dir, "pull", "--rebase", "--autostash", "origin", "main"], check=True)
         subprocess.run(["git", "-C", repo_dir, "push", "origin", "main"], check=True)
@@ -351,8 +357,8 @@ def send_telegram_scan_digest(new_bets: List[Dict[str, Any]], bankroll: float, s
 
     eng_tag = str(scan_summary.get("engine", "v3")).upper()
     if eng_tag == "V3":
-        eng_display = "V3"
-        ev_rule = "1X2 (Buttafuori >= -0.5%, Q-Kelly 2.0%) | O/U 2.5 (Buttafuori >= 0.0%, 1/8-Kelly 1.2%)"
+        eng_display = "V3.1"
+        ev_rule = "Super-Buttafuori >= +0.5% | 1X2 (Q-Kelly 2.0%) | O/U 2.5 (1/8-Kelly 1.2%) | AH (1/6-Kelly 1.5%)"
         kelly_label = "Kelly"
     elif eng_tag == "V2":
         eng_display = "V2.2"
@@ -790,6 +796,175 @@ def fetch_betexplorer_ou25_odds(match_href: str) -> Optional[Dict[str, Any]]:
     except Exception:
         return None
 
+
+def parse_betexplorer_ah_html(odds_html: str) -> Optional[Dict[str, Any]]:
+    """
+    Parses BetExplorer Asian Handicap HTML rows and selects the main balanced
+    IT executable line (|line| <= 2.0, minimizing |1/avg_h - 1/avg_a|, prioritizing bet365/ADM).
+    BetExplorer line convention matches football-data.co.uk AHh (always Home's handicap).
+    """
+    if not odds_html:
+        return None
+
+    by_line: Dict[float, Dict[str, Any]] = {}
+    for attrs, row in re.findall(r'<tr([^>]*)>(.*?)</tr>', odds_html, re.DOTALL):
+        if 'inactive' in attrs.lower():
+            continue
+        m_line = re.search(r'class="table-main__doubleparameter"[^>]*>\s*([^<\s]+)\s*<', row)
+        if not m_line:
+            continue
+        raw_line = m_line.group(1).strip().replace(",", ".")
+        try:
+            line_val = float(raw_line)
+        except ValueError:
+            continue
+        snapped = round(line_val * 4.0) / 4.0
+        if abs(line_val - snapped) > 1e-3 or abs(snapped) > 2.0:
+            continue
+        if abs(snapped) < 1e-9:
+            snapped = 0.0
+
+        vals = re.findall(r'data-odd="([0-9\.]+)"', row)
+        if len(vals) < 2:
+            continue
+        m_ev = re.search(r"'event-name'\s*:\s*'([^']+)'", row)
+        if m_ev:
+            bname = m_ev.group(1).strip()
+        else:
+            m_t = re.search(r'title="([^"]+)"', row)
+            bname = m_t.group(1).strip() if m_t else "Bookmaker"
+        try:
+            qh, qa = float(vals[0]), float(vals[1])
+            if not (qh > 1.01 and qa > 1.01):
+                continue
+        except ValueError:
+            continue
+
+        bucket = by_line.setdefault(snapped, {
+            "adm_bookies": [],
+            "exec_bookies": [],
+            "all_bookies": [],
+            "bfe_gross": None,
+            "pin_gross": None,
+            "b365_pair": None,
+        })
+        bucket["all_bookies"].append((bname, qh, qa))
+        low = bname.lower()
+        if "pinnacle" in low:
+            bucket["pin_gross"] = (qh, qa)
+        if is_betfair_exchange(bname):
+            bucket["bfe_gross"] = (qh, qa)
+            nh = bfe_it_net_odds(qh)
+            na = bfe_it_net_odds(qa)
+            if nh and na:
+                bucket["exec_bookies"].append(("Betfair Exchange IT (-4.5%)", nh, na))
+        elif is_adm_bookmaker(bname):
+            if "bet365" in low:
+                bucket["b365_pair"] = (qh, qa)
+            bucket["adm_bookies"].append((bname, qh, qa))
+            bucket["exec_bookies"].append((bname, qh, qa))
+
+    valid_lines = {ln: b for ln, b in by_line.items() if b["exec_bookies"]}
+    if not valid_lines:
+        return None
+
+    # Prefer lines quoted by Bet365 (matches historical B365AHH/AHCh main line), else multi-book lines
+    b365_lines = {ln: b for ln, b in valid_lines.items() if b["b365_pair"] is not None}
+    if b365_lines:
+        pool = b365_lines
+    else:
+        multi_lines = {ln: b for ln, b in valid_lines.items() if len(b["exec_bookies"]) >= 2}
+        pool = multi_lines if multi_lines else valid_lines
+
+    def _balance_key(item: Tuple[float, Dict[str, Any]]) -> Tuple[float, int, float]:
+        ln, b = item
+        if b["b365_pair"] is not None:
+            rh, ra = b["b365_pair"]
+        else:
+            eb = b["exec_bookies"]
+            rh = sum(x[1] for x in eb) / len(eb)
+            ra = sum(x[2] for x in eb) / len(eb)
+        imbalance = abs((1.0 / rh) - (1.0 / ra))
+        return (round(imbalance, 4), -len(b["exec_bookies"]), abs(ln))
+
+    chosen_line, bucket = min(pool.items(), key=_balance_key)
+    exec_bookies = bucket["exec_bookies"]
+    adm_bookies = bucket["adm_bookies"]
+    all_bookies = bucket["all_bookies"]
+    pin_gross = bucket["pin_gross"]
+    bfe_gross = bucket["bfe_gross"]
+
+    best_h = max(b[1] for b in exec_bookies)
+    best_a = max(b[2] for b in exec_bookies)
+    avg_h = round(sum(b[1] for b in exec_bookies) / len(exec_bookies), 3)
+    avg_a = round(sum(b[2] for b in exec_bookies) / len(exec_bookies), 3)
+    books_h = [b[0] for b in exec_bookies if abs(b[1] - best_h) < 1e-6]
+    books_a = [b[0] for b in exec_bookies if abs(b[2] - best_a) < 1e-6]
+
+    if adm_bookies:
+        adm_h = max(b[1] for b in adm_bookies)
+        adm_a = max(b[2] for b in adm_bookies)
+        adm_books_h = [b[0] for b in adm_bookies if abs(b[1] - adm_h) < 1e-6]
+        adm_books_a = [b[0] for b in adm_bookies if abs(b[2] - adm_a) < 1e-6]
+    else:
+        adm_h, adm_a = best_h, best_a
+        adm_books_h, adm_books_a = books_h, books_a
+
+    if pin_gross is not None:
+        sharp_ah = pin_gross
+    elif bfe_gross is not None:
+        sharp_ah = bfe_gross
+    else:
+        sharp_ah = (max(b[1] for b in all_bookies), max(b[2] for b in all_bookies))
+
+    bfe_net_ah = None
+    if bfe_gross is not None:
+        bfe_net_ah = (bfe_it_net_odds(bfe_gross[0]), bfe_it_net_odds(bfe_gross[1]))
+
+    return {
+        "home_line": float(chosen_line),
+        "best": (best_h, best_a),
+        "avg": (avg_h, avg_a),
+        "books": {"Home": books_h, "Away": books_a},
+        "adm_best": (adm_h, adm_a),
+        "adm_books": {"Home": adm_books_h, "Away": adm_books_a},
+        "bfe_net": bfe_net_ah,
+        "sharp": sharp_ah,
+        "n_bookmakers": len(exec_bookies),
+    }
+
+
+def fetch_betexplorer_ah_odds(match_href: str) -> Optional[Dict[str, Any]]:
+    """
+    Fetches live per-bookmaker Asian Handicap odds from BetExplorer's AJAX endpoint
+    and returns the main balanced IT executable line (ADM + Betfair IT Net).
+    """
+    if not match_href:
+        return None
+    parts = [p for p in match_href.strip('/').split('/') if p]
+    if not parts:
+        return None
+    match_id = parts[-1]
+    ep = f"https://www.betexplorer.com/match-odds/{match_id}/0/ah/odds/?lang=it"
+    if match_href.startswith('/'):
+        ref = f"https://www.betexplorer.com{match_href}"
+    else:
+        ref = match_href
+    req = urllib.request.Request(
+        ep,
+        headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Referer': ref,
+        }
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode('utf-8', errors='ignore'))
+        return parse_betexplorer_ah_html(payload.get('odds', ''))
+    except Exception:
+        return None
+
 BETEXP_ALIASES = {
     "manchesterunited": "manchesterutd",
     "atleticomadrid": "atlmadrid",
@@ -1108,18 +1283,20 @@ def run_matchday_scan(
     t45m: bool = False,
     dry_run: bool = False,
     no_sync: bool = False,
+    today_only: bool = False,
 ) -> Dict[str, Any]:
     """
     Main scanner execution routine.
-    - engine='v3' (default): DeepPitch v3 5-Layer Engine (Kalman K2+Fix2 + GK/Delta XI + Marco 9x9 + Mot/Rest + Piano 5 Buttafuori).
+    - engine='v3' (default): DeepPitch v3.1 Full (P5 Independent: Kalman K2+Fix2 + GK/Delta XI + Free xT + Turnover XI + Marco 9x9 + 3-Market Super-Buttafuori >= +0.5%, Zero Pinnacle).
     - engine='v2': Legacy Deep-Pitch v2.2 Residual-Offset Ensemble.
     - engine='v1': Legacy BettingNet v1 + Bayesian Shrinkage.
     - t45m=True: Official confirmed-lineup T-45m shadow scan -> tracking_t45m_2026_2027.csv.
+    - today_only=True: Restrict scan strictly to today's fixtures (delta_days == 0, ideal for Fri/Sat/Sun/Mon morning scans).
     - dry_run=True: Evaluation-only smoke test (zero writes to CSVs or GitHub).
     """
     if dry_run:
         publish = False
-    mode_tag = "T-45M CONFIRMED" if t45m else "PRE-MATCH"
+    mode_tag = "T-45M CONFIRMED" if t45m else ("TODAY-ONLY" if today_only else "PRE-MATCH")
     print("==========================================================================")
     print(f"      DEEP-PITCH ({engine.upper()} | {mode_tag}): OFFICIAL CERTIFIED SCANNER")
     print("==========================================================================")
@@ -1131,7 +1308,7 @@ def run_matchday_scan(
     v3_engine = None
     v2_state_engine = None
     if engine == "v3":
-        print("[*] Inizializzazione DeepPitch v3 Engine (Kalman K2 + GK/Delta XI + Marco 9x9 + Buttafuori)...")
+        print("[*] Inizializzazione DeepPitch v3.1 Full Engine (Kalman K2 + GK/Delta XI + Free xT + Turnover XI + Marco 9x9 + Super-Buttafuori 3-Mkt)...")
         v3_engine = DeepPitchV3Engine()
         if not no_sync:
             sync_res = v3_engine.sync_live_2026_2027(save_bundle=(not dry_run))
@@ -1180,9 +1357,10 @@ def run_matchday_scan(
         all_m = props['fixtures'].get('allMatches', [])
 
         # Strict matchday round boundaries:
+        # --today-only: delta_days == 0 (Fri/Sat/Sun/Mon morning runs when predicted lineups are live)
         # Midweek window (Mon-Thu, weekday 0..3): always ends Thursday (never bleeds into Friday)
         # Weekend window (Fri-Sun, weekday 4..6): always ends Monday (never bleeds into Tuesday)
-        max_lookahead = compute_round_lookahead_days(now_dt.weekday())
+        max_lookahead = 0 if today_only else compute_round_lookahead_days(now_dt.weekday())
 
         for m in all_m:
             st = m.get('status', {})
@@ -1216,9 +1394,11 @@ def run_matchday_scan(
     # 3. Evaluate each fixture
     qualified_1x2_bets = []
     qualified_ou25_bets = []
+    qualified_ah_bets = []
     qualified_dnb_bets = []
     audit_rows = []
     skipped_no_odds = 0
+    skipped_no_lineup = 0
     traps_blocked = 0
     buttafuori_blocked = 0
 
@@ -1321,8 +1501,14 @@ def run_matchday_scan(
         a_inj = injury_report["away"]
         v3_lineup = extract_lineup_from_fotmob_match(m_data)
 
-        if t45m and v3_lineup["lineup_type"].lower() != "confirmed":
+        lt_low = str(v3_lineup.get("lineup_type", "unknown")).strip().lower()
+        if t45m and lt_low != "confirmed":
             print(f"  [T-45M SKIP] Lineup non ancora confermato ({v3_lineup['lineup_type']}).")
+            skipped_no_lineup += 1
+            continue
+        if (not t45m) and engine == "v3" and lt_low in ("unknown", "laststarting11", ""):
+            print(f"  [SKIP LINEUP] Formazione non ancora disponibile ({v3_lineup['lineup_type']}) -> attesa probabile/ufficiale.")
+            skipped_no_lineup += 1
             continue
 
         if h_inj["fresh_missing_count"] > 0 or a_inj["fresh_missing_count"] > 0:
@@ -1336,11 +1522,13 @@ def run_matchday_scan(
         pred_v3 = None
         pred_v2 = None
         ou25_info = None
+        ah_info = None
 
         if engine == "v3" and v3_engine is not None:
             lconf = LEAGUE_CONFIG[lcode]
             total_games = 34 if lconf["teams"] <= 18 else 38
             ou25_info = fetch_betexplorer_ou25_odds(match_href)
+            ah_info = fetch_betexplorer_ah_odds(match_href)
             ou25_avg_pair = ou25_info["avg"] if ou25_info is not None else None
             pred_v3 = v3_engine.predict_match(
                 div=lcode,
@@ -1368,10 +1556,12 @@ def run_matchday_scan(
                 shin_mkt_p = {"1": round(p_shin[0] * 100.0, 2), "X": round(p_shin[1] * 100.0, 2), "2": round(p_shin[2] * 100.0, 2)}
             else:
                 shin_mkt_p = {"1": 0.0, "X": 0.0, "2": 0.0}
+            ah_tag = f" | AH={ah_info['home_line']:+.2f}({ah_info['best'][0]:.2f}/{ah_info['best'][1]:.2f})" if ah_info else ""
+            rot_h, rot_a = pred_v3.get("rot_sr", (0.65, 0.65))
             print(
-                f"  [V3 {pred_v3['lineup_type']}] lam=({pred_v3['lam_v3'][0]:.2f}, {pred_v3['lam_v3'][1]:.2f}) | "
+                f"  [V3.1 {pred_v3['lineup_type']}] lam=({pred_v3['lam_v3'][0]:.2f}, {pred_v3['lam_v3'][1]:.2f}) | "
                 f"1X2=({p1*100:.1f}%-{px*100:.1f}%-{p2*100:.1f}%) | "
-                f"O2.5={pred_v3['p_v3_ou25'][0]*100:.1f}% | XI={pred_v3['xi_matched']}"
+                f"O2.5={pred_v3['p_v3_ou25'][0]*100:.1f}%{ah_tag} | XI={pred_v3['xi_matched']} | Rot=({rot_h:.2f},{rot_a:.2f})"
             )
         elif engine == "v2" and v2_state_engine is not None:
             from src.predict_v2 import predici_partita_v2
@@ -1650,6 +1840,7 @@ def run_matchday_scan(
                             kelly_fraction=PORTFOLIO_CFG["kelly_ou25"],
                         )
                         if dec_ou["actionable"]:
+                            used_match_frac += dec_ou["applied_fraction_perc"] / 100.0
                             ou_books_str = ", ".join(ou_books.get(ou_sel, []))
                             ou_adm_str = ", ".join(ou_adm_books.get(ou_sel, []))
                             vig_ou_perc = ((1.0 / q_over) + (1.0 / q_under) - 1.0) * 100.0
@@ -1676,7 +1867,7 @@ def run_matchday_scan(
                                 "injury_note": "",
                             })
                             print(
-                                f"  >>> [VALUE O/U 2.5 V3] {ou_sel} @ {q_ou:.2f} [{ou_books_str}] "
+                                f"  >>> [VALUE O/U 2.5 V3.1] {ou_sel} @ {q_ou:.2f} [{ou_books_str}] "
                                 f"(Media: {avg_ou:.2f}) | P={dec_ou['prob_perc']:.1f}% | "
                                 f"EV: +{dec_ou['ev_perc']:.2f}% | BF={bf_ou['score']*100:+.2f}% | Stake: EUR {dec_ou['stake_eur']:.2f}"
                             )
@@ -1731,7 +1922,97 @@ def run_matchday_scan(
                     f"EV: +{best_ou_dec['ev_perc']:.2f}% | Stake: EUR {best_ou_dec['stake_eur']:.2f}"
                 )
 
-        # Track 3: Shadow Ghost DNB
+        # Track 3: Asian Handicap (DeepPitch v3.1 — Exact Marco 9x9 + Super-Buttafuori >= +0.5%, 1/6-Kelly cap 1.5%)
+        if engine == "v3" and pred_v3 is not None and v3_engine is not None and ah_info is not None:
+            home_line = float(ah_info["home_line"])
+            q_ah_h, q_ah_a = ah_info["best"]
+            avg_ah_h, avg_ah_a = ah_info["avg"]
+            adm_ah_h, adm_ah_a = ah_info.get("adm_best", (q_ah_h, q_ah_a))
+            ah_books = ah_info["books"]
+            ah_adm_books = ah_info.get("adm_books", ah_books)
+            ah_bfe = ah_info.get("bfe_net")
+            ah_sharp = ah_info.get("sharp", (q_ah_h, q_ah_a))
+
+            ah_probs = v3_engine.predict_ah(pred_v3, home_line)
+            ev_ah_h = ah_probs["p_win_h"] * (q_ah_h - 1.0) - ah_probs["p_loss_h"]
+            ev_ah_a = ah_probs["p_win_a"] * (q_ah_a - 1.0) - ah_probs["p_loss_a"]
+
+            if ev_ah_h >= ev_ah_a:
+                is_home_ah = True
+                ah_side_key = "Home"
+                ah_sel = format_ah_bet_label(True, home_line)
+                ev_ah = ev_ah_h
+                p_eff_ah = ah_probs["p_eff_h"]
+                q_ah, avg_ah, adm_ah, sharp_ah = q_ah_h, avg_ah_h, adm_ah_h, ah_sharp[0]
+                bfe_ah = ah_bfe[0] if ah_bfe else None
+            else:
+                is_home_ah = False
+                ah_side_key = "Away"
+                ah_sel = format_ah_bet_label(False, home_line)
+                ev_ah = ev_ah_a
+                p_eff_ah = ah_probs["p_eff_a"]
+                q_ah, avg_ah, adm_ah, sharp_ah = q_ah_a, avg_ah_a, adm_ah_a, ah_sharp[1]
+                bfe_ah = ah_bfe[1] if ah_bfe else None
+
+            if (
+                PORTFOLIO_CFG["ev_min_ah"] <= ev_ah <= PORTFOLIO_CFG["ev_max_ah"]
+                and PORTFOLIO_CFG["odds_min_ah"] <= q_ah <= PORTFOLIO_CFG["odds_max_ah"]
+            ):
+                bf_ah = v3_engine.score_buttafuori_ah(
+                    pred_v3,
+                    home_line=home_line,
+                    odds_ah=(q_ah_h, q_ah_a),
+                    is_home=is_home_ah,
+                    market_ah_avg=(avg_ah_h, avg_ah_a),
+                )
+                if not bf_ah["passed"]:
+                    buttafuori_blocked += 1
+                    print(
+                        f"  [BUTTAFUORI BLOCKED AH] {ah_sel} @ {q_ah:.2f} (EV +{ev_ah*100:.2f}%) "
+                        f"-> score={bf_ah['score']*100:+.2f}% (thr={bf_ah['threshold']*100:+.1f}%)"
+                    )
+                else:
+                    rem_cap = max(0.0, PORTFOLIO_CFG["match_cap"] - used_match_frac)
+                    eff_cap = min(PORTFOLIO_CFG["cap_ah"], rem_cap)
+                    if eff_cap >= 0.002 and q_ah > 1.01:
+                        f_ah_raw = (ev_ah / (q_ah - 1.0)) * PORTFOLIO_CFG["kelly_ah"]
+                        f_ah_applied = max(0.0, min(f_ah_raw, eff_cap))
+                        stake_ah = round(current_bankroll * f_ah_applied, 2)
+                        if stake_ah >= 1.0:
+                            used_match_frac += f_ah_applied
+                            fair_ah = round(1.0 / max(p_eff_ah, 1e-6), 3)
+                            ah_books_str = ", ".join(ah_books.get(ah_side_key, []))
+                            ah_adm_str = ", ".join(ah_adm_books.get(ah_side_key, []))
+                            vig_ah_perc = ((1.0 / q_ah_h) + (1.0 / q_ah_a) - 1.0) * 100.0
+                            qualified_ah_bets.append({
+                                "date": t_str[:10],
+                                "league": lcode,
+                                "match": title,
+                                "selection": ah_sel,
+                                "lineup_type": v3_lineup["lineup_type"],
+                                "bookmaker_odds": q_ah,
+                                "avg_odds": avg_ah,
+                                "adm_best_odds": adm_ah,
+                                "adm_book": ah_adm_str,
+                                "bfe_net_odds": bfe_ah,
+                                "sharp_odds": sharp_ah,
+                                "best_bookmakers": ah_books_str,
+                                "fair_odds": fair_ah,
+                                "model_prob": round(p_eff_ah * 100.0, 2),
+                                "match_vig_perc": vig_ah_perc,
+                                "ev_perc": round(ev_ah * 100.0, 2),
+                                "buttafuori_score": bf_ah["score"],
+                                "stake_eur": stake_ah,
+                                "applied_fraction": round(f_ah_applied * 100.0, 2),
+                                "injury_note": "",
+                            })
+                            print(
+                                f"  >>> [VALUE AH V3.1] {ah_sel} @ {q_ah:.2f} [{ah_books_str}] "
+                                f"(Media: {avg_ah:.2f}) | Peff={p_eff_ah*100:.1f}% | "
+                                f"EV: +{ev_ah*100:.2f}% | BF={bf_ah['score']*100:+.2f}% | Stake: EUR {stake_ah:.2f}"
+                            )
+
+        # Track 4: Shadow Ghost DNB
         q_dnb_1 = round(max(q1 * (1.0 - 1.0 / qx), q1 * (1.0 - 1.0 / qx) * 1.02), 2)
         q_dnb_2 = round(max(q2 * (1.0 - 1.0 / qx), q2 * (1.0 - 1.0 / qx) * 1.02), 2)
         p_dnb_1 = p1 / (p1 + p2) if (p1 + p2) > 0 else 0.5
@@ -1760,6 +2041,7 @@ def run_matchday_scan(
 
     qualified_1x2_bets.sort(key=lambda x: -x['ev_perc'])
     qualified_ou25_bets.sort(key=lambda x: -x['ev_perc'])
+    qualified_ah_bets.sort(key=lambda x: -x['ev_perc'])
     qualified_dnb_bets.sort(key=lambda x: -x['ev_perc'])
 
     if (not dry_run) and engine in ("v2", "v3") and audit_rows:
@@ -1767,30 +2049,36 @@ def run_matchday_scan(
 
     print("\n==========================================================================")
     if engine == "v3":
-        hdr_eng = "V3"
-        ev_lbl = "Buttafuori >= -0.5%, EV 2.5%-12%"
-        ou_lbl = "Buttafuori >= 0.0%, EV 2.5%-12%"
+        hdr_eng = "V3.1"
+        ev_lbl = "Super-Buttafuori >= +0.5%, EV 2.5%-12%"
+        ou_lbl = "Super-Buttafuori >= +0.5%, EV 2.5%-12%"
+        ah_lbl = "Super-Buttafuori >= +0.5%, EV 2.0%-12%"
     elif engine == "v2":
         hdr_eng = "V2.2"
         ev_lbl = "EV in [2.5%, 6.0%)"
         ou_lbl = "EV in [2.5%, 8.0%)"
+        ah_lbl = "n/a"
     else:
         hdr_eng = engine.upper()
         ev_lbl = "EV >= +5.0%"
         ou_lbl = "n/a"
+        ah_lbl = "n/a"
     print(f"              RIEPILOGO SCANSIONE UFFICIALE ({hdr_eng} | {mode_tag})")
     print("==========================================================================")
-    print(f"[*] Incontri con Quote Verificate Analizzati: {len(target_fixtures) - skipped_no_odds}")
+    print(f"[*] Incontri con Quote Verificate Analizzati: {len(target_fixtures) - skipped_no_odds - skipped_no_lineup}")
     print(f"[*] Incontri Senza Quote (Saltati per Sicurezza): {skipped_no_odds}")
+    if skipped_no_lineup > 0 or engine == "v3":
+        print(f"[*] Incontri Senza Formazione Probabile/Ufficiale (Saltati): {skipped_no_lineup}")
     if engine == "v3":
-        print(f"[*] Candidati Bloccati dal Buttafuori (Layer 5): {buttafuori_blocked}")
+        print(f"[*] Candidati Bloccati dal Super-Buttafuori (Layer 5): {buttafuori_blocked}")
     else:
         print(f"[*] Trappole Infortuni/Turnover Bloccate: {traps_blocked}")
     print(f"[*] Selezioni Ufficiali 1X2 Qualificate ({ev_lbl}): {len(qualified_1x2_bets)}")
     print(f"[*] Selezioni Ufficiali Over/Under 2.5 Qualificate ({ou_lbl}): {len(qualified_ou25_bets)}")
+    print(f"[*] Selezioni Ufficiali Asian Handicap Qualificate ({ah_lbl}): {len(qualified_ah_bets)}")
     print(f"[*] Selezioni Shadow DNB Qualificate: {len(qualified_dnb_bets)}")
 
-    all_official_bets = qualified_1x2_bets + qualified_ou25_bets
+    all_official_bets = qualified_1x2_bets + qualified_ou25_bets + qualified_ah_bets
 
     if len(all_official_bets) > 25:
         print("\n[ALERT] Rilevato volume anomalo di selezioni (> 25). Controllo di sicurezza attivato.")
@@ -1799,14 +2087,17 @@ def run_matchday_scan(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "engine": engine,
         "t45m": t45m,
+        "today_only": today_only,
         "dry_run": dry_run,
         "current_bankroll": current_bankroll,
-        "evaluated_fixtures": len(target_fixtures) - skipped_no_odds,
+        "evaluated_fixtures": max(0, len(target_fixtures) - skipped_no_odds - skipped_no_lineup),
         "skipped_no_odds": skipped_no_odds,
+        "skipped_no_lineup": skipped_no_lineup,
         "traps_blocked": buttafuori_blocked if engine == "v3" else traps_blocked,
         "qualified_1x2_bets": qualified_1x2_bets,
         "qualified_ou25_bets": qualified_ou25_bets,
-        "qualified_dnb_bets": qualified_dnb_bets
+        "qualified_ah_bets": qualified_ah_bets,
+        "qualified_dnb_bets": qualified_dnb_bets,
     }
 
     if publish and not dry_run:
@@ -1845,10 +2136,11 @@ def run_matchday_scan(
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="DeepPitch v3 Pre-Match Value Scanner")
+    parser = argparse.ArgumentParser(description="DeepPitch v3.1 Pre-Match Value Scanner")
     parser.add_argument("--publish", action="store_true", help="Append new qualified picks to tracking & benchmark CSVs, push to GitHub and send Telegram digest")
     parser.add_argument("--engine", choices=["v3", "v2", "v1"], default="v3", help="Prediction engine version (default: v3)")
     parser.add_argument("--t45m", action="store_true", help="Shadow mode: scan only matches 15-80m before kickoff with confirmed FotMob lineups -> tracking_t45m_2026_2027.csv")
+    parser.add_argument("--today-only", action="store_true", help="Scan strictly today's fixtures (ideal for Fri/Sat/Sun/Mon morning runs when predicted lineups are live)")
     parser.add_argument("--dry-run", action="store_true", help="Smoke test mode: never writes CSVs or pushes to GitHub")
     parser.add_argument("--no-sync", action="store_true", help="Skip live 2026/27 incremental Kalman/FotMob sync before scan")
     args = parser.parse_args()
@@ -1858,4 +2150,5 @@ if __name__ == "__main__":
         t45m=args.t45m,
         dry_run=args.dry_run,
         no_sync=args.no_sync,
+        today_only=args.today_only,
     )

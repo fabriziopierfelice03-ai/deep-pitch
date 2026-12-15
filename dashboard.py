@@ -79,7 +79,9 @@ def load_bets(path, mtime):
     df.loc[settled & (df["profit"] < 0), "status"] = "loss"
     df.loc[settled & (df["profit"] == 0), "status"] = "push"
 
-    df["market"] = df["Bet"].str.contains("2.5").map({True: "O/U", False: "1X2"})
+    df["market"] = df["Bet"].apply(
+        lambda b: "AH" if str(b).upper().startswith("AH ") else ("O/U" if "2.5" in str(b) else "1X2")
+    )
     return df
 
 
@@ -298,7 +300,7 @@ with tab1:
     fc1, fc2, fc3, fc4 = st.columns([1, 1, 1, 2])
     f_league = fc1.selectbox("League", ["All"] + sorted(df["League"].unique()))
     f_result = fc2.selectbox("Result", ["All", "win", "loss", "push", "open"])
-    f_market = fc3.selectbox("Market", ["All", "1X2", "O/U"])
+    f_market = fc3.selectbox("Market", ["All", "1X2", "O/U", "AH"])
     f_search = fc4.text_input("Search match")
 
     view = df.copy()

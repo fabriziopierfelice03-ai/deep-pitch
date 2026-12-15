@@ -91,6 +91,8 @@ BUTTAFUORI_1X2_COLS = [
     "is_H",
     "is_X",
     "is_core",
+    "rot_bet",
+    "xt_bet",
 ]
 
 BUTTAFUORI_OU_COLS = [
@@ -100,6 +102,22 @@ BUTTAFUORI_OU_COLS = [
     "player_shift",
     "kalman_shift",
     "is_over",
+    "rot_bet",
+    "xt_bet",
+]
+
+BUTTAFUORI_AH_COLS = [
+    "vig",
+    "ev",
+    "odds",
+    "player_shift",
+    "kalman_shift",
+    "abs_line",
+    "is_home",
+    "p_push",
+    "is_core",
+    "rot_bet",
+    "xt_bet",
 ]
 
 # Certified Marco 9x9 log-multipliers: (<= -2, -1, 0_early, 0_late, +1, >= +2, global_scale)
@@ -145,20 +163,29 @@ PLAYER_CFG = {
     "xi_clip": 0.45,
 }
 
-# Certified Layer 5 Portfolio & Sizing Rules
+# Certified Layer 5 Portfolio & Sizing Rules (DeepPitch v3.1 Full P5 — Zero Pinnacle Dependency)
 PORTFOLIO_CFG = {
     "ev_min": 0.025,
     "ev_max": 0.120,
+    "ev_min_ah": 0.020,
+    "ev_max_ah": 0.120,
     "odds_min": 1.25,
     "odds_max": 7.50,
-    "thr_1x2": -0.005,
-    "thr_ou25": 0.000,
+    "odds_min_ah": 1.45,
+    "odds_max_ah": 3.20,
+    "thr_1x2": 0.005,
+    "thr_ou25": 0.005,
+    "thr_ah": 0.005,
     "kelly_1x2": 0.250,
     "cap_1x2": 0.020,
     "kelly_ou25": 0.125,
     "cap_ou25": 0.012,
+    "kelly_ah": 1.0 / 6.0,
+    "cap_ah": 0.015,
     "match_cap": 0.025,
     "bfe_it_commission": 0.045,
+    "xt_alpha": 0.14,
+    "rot_alpha": 0.12,
 }
 
 
@@ -184,16 +211,17 @@ def softmax_vec(logits: np.ndarray) -> np.ndarray:
     return ez / np.sum(ez)
 
 
-def marco_predict_single(
+def marco_predict_matrix(
     lam_h: float,
     lam_a: float,
     params: Optional[List[float]] = None,
     max_g: int = 8,
     n_steps: int = 45,
-) -> Tuple[np.ndarray, float]:
+) -> Tuple[np.ndarray, np.ndarray, float]:
     """
     Exact 9x9 Non-Stationary Markov Chain (Layer 3: Marco) for a single match.
     Returns:
+      - P: (S, S) full scoreline probability matrix (S = max_g + 1)
       - p1x2: np.ndarray([p_home, p_draw, p_away])
       - p_over25: float in (1e-6, 1 - 1e-6)
     """
@@ -274,17 +302,29 @@ def marco_predict_single(
 
     p1x2 = np.array([p1, px, p2], dtype=np.float64)
     p_over25 = float(np.clip(1.0 - u25, 1e-6, 1.0 - 1e-6))
+    return P, p1x2, p_over25
+
+
+def marco_predict_single(
+    lam_h: float,
+    lam_a: float,
+    params: Optional[List[float]] = None,
+    max_g: int = 8,
+    n_steps: int = 45,
+) -> Tuple[np.ndarray, float]:
+    """Backward-compatible wrapper returning (p1x2, p_over25)."""
+    _, p1x2, p_over25 = marco_predict_matrix(lam_h, lam_a, params, max_g=max_g, n_steps=n_steps)
     return p1x2, p_over25
 
 
-def marco_predict_batch(
+def marco_predict_batch_with_matrix(
     lh_vec: np.ndarray,
     la_vec: np.ndarray,
     params: Optional[List[float]] = None,
     max_g: int = 8,
     n_steps: int = 45,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Vectorized Marco 9x9 across N matches simultaneously."""
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized Marco 9x9 returning (P_batch (N,S,S), p1x2 (N,3), p_over25 (N,))."""
     if params is None:
         params = MARCO_DEFAULT_PARAMS
     m_m2, m_m1, m_0_e, m_0_l, m_p1, m_p2, scale_g = params
@@ -358,7 +398,162 @@ def marco_predict_batch(
             if h + a <= 2:
                 u25 += P[:, h, a]
 
-    return np.column_stack([p1, px, p2]), np.clip(1.0 - u25, 1e-6, 1.0 - 1e-6)
+    return P, np.column_stack([p1, px, p2]), np.clip(1.0 - u25, 1e-6, 1.0 - 1e-6)
+
+
+def marco_predict_batch(
+    lh_vec: np.ndarray,
+    la_vec: np.ndarray,
+    params: Optional[List[float]] = None,
+    max_g: int = 8,
+    n_steps: int = 45,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Vectorized Marco 9x9 across N matches simultaneously."""
+    _, p1x2, po25 = marco_predict_batch_with_matrix(lh_vec, la_vec, params, max_g=max_g, n_steps=n_steps)
+    return p1x2, po25
+
+
+_DIFF_VALS_9 = np.arange(-8, 9, dtype=np.float64)
+
+
+def matrix_to_diff_dist(P: np.ndarray) -> np.ndarray:
+    """Converts (S, S) or (N, S, S) scoreline matrix to goal-diff distribution over d in [-(S-1)..+(S-1)]."""
+    if P.ndim == 2:
+        S = P.shape[0]
+        D = np.zeros(2 * S - 1, dtype=np.float64)
+        off = S - 1
+        for h in range(S):
+            for a in range(S):
+                D[(h - a) + off] += P[h, a]
+        return D
+    N, S, _ = P.shape
+    D = np.zeros((N, 2 * S - 1), dtype=np.float64)
+    off = S - 1
+    for h in range(S):
+        for a in range(S):
+            D[:, (h - a) + off] += P[:, h, a]
+    return D
+
+
+def ah_probs_from_diff_dist(d_probs: np.ndarray, ah_home_line: float) -> Tuple[float, float, float]:
+    """
+    Exact Home Asian Handicap (p_win_H, p_push, p_lose_H) for any quarter/half/integer handicap line.
+    For Away side (at line = -ah_home_line): (p_win_A, p_push_A, p_lose_A) = (p_lose_H, p_push, p_win_H).
+    """
+    max_d = (len(d_probs) - 1) // 2
+    diff_vals = _DIFF_VALS_9 if max_d == 8 else np.arange(-max_d, max_d + 1, dtype=np.float64)
+    q4 = int(round(ah_home_line * 4.0))
+    sub_lines = (ah_home_line,) if (q4 % 2 == 0) else (ah_home_line - 0.25, ah_home_line + 0.25)
+    pw = pp = pl = 0.0
+    w = 1.0 / len(sub_lines)
+    for L in sub_lines:
+        adj = diff_vals + L
+        pw += w * float(d_probs[adj > 1e-9].sum())
+        pp += w * float(d_probs[np.abs(adj) <= 1e-9].sum())
+        pl += w * float(d_probs[adj < -1e-9].sum())
+    return pw, pp, pl
+
+
+def format_ah_bet_label(is_home: bool, home_line: float) -> str:
+    """Canonical AH bet label using backed team's own handicap: e.g. 'AH Home -0.5', 'AH Away +0.25', 'AH Home 0.0'."""
+    own_line = float(home_line) if is_home else float(-home_line)
+    if abs(own_line) < 1e-9:
+        line_str = "0.0"
+    else:
+        q4 = int(round(own_line * 4.0))
+        if q4 % 4 == 0:
+            line_str = f"{own_line:+.1f}"
+        elif q4 % 2 == 0:
+            line_str = f"{own_line:+.1f}"
+        else:
+            line_str = f"{own_line:+.2f}"
+    return f"AH {'Home' if is_home else 'Away'} {line_str}"
+
+
+def parse_ah_bet_label(bet_str: str) -> Optional[Tuple[bool, float]]:
+    """Parses 'AH Home -0.5' or 'AH Away +0.25' -> (is_home, backed_team_own_line), or None."""
+    if not bet_str:
+        return None
+    m = re.match(r"^\s*AH\s+(Home|Away)\s+([+-]?\d+(?:\.\d+)?)\s*$", str(bet_str), re.IGNORECASE)
+    if not m:
+        return None
+    is_home = m.group(1).lower() == "home"
+    try:
+        own_line = float(m.group(2))
+    except ValueError:
+        return None
+    return is_home, own_line
+
+
+def ah_settle_unit_pnl(
+    home_score: int,
+    away_score: int,
+    is_home: bool,
+    bet_own_line: float,
+    odds: float,
+) -> Tuple[str, float]:
+    """
+    Exact universal Asian Handicap settlement for integer, half, and quarter lines.
+    Returns (result_label, unit_pnl) where unit_pnl is profit per 1.0 staked.
+    """
+    team_gd = float(home_score - away_score) if is_home else float(away_score - home_score)
+    q4 = int(round(bet_own_line * 4.0))
+    sub_lines = (bet_own_line,) if (q4 % 2 == 0) else (bet_own_line - 0.25, bet_own_line + 0.25)
+    tot = 0.0
+    wins = pushes = losses = 0
+    for L in sub_lines:
+        val = team_gd + L
+        if val > 1e-9:
+            tot += (odds - 1.0)
+            wins += 1
+        elif val < -1e-9:
+            tot -= 1.0
+            losses += 1
+        else:
+            pushes += 1
+    unit_pnl = tot / len(sub_lines)
+    if wins == len(sub_lines):
+        lbl = "AH WIN"
+    elif losses == len(sub_lines):
+        lbl = "AH LOSS"
+    elif pushes == len(sub_lines):
+        lbl = "AH PUSH"
+    elif wins > 0 and pushes > 0:
+        lbl = "AH HALF-WIN"
+    elif losses > 0 and pushes > 0:
+        lbl = "AH HALF-LOSS"
+    else:
+        lbl = "AH PUSH"
+    return lbl, unit_pnl
+
+
+def calibrate_diff_dist_to_ah_close(
+    d_base: np.ndarray,
+    ah_close_line: float,
+    p_eff_close_home: float,
+) -> np.ndarray:
+    """
+    Minimal exponential tilt exp(beta * d) so conditional Home AH win prob at `ah_close_line`
+    matches `p_eff_close_home` (used for exact cross-line AH Closing Line Value).
+    """
+    max_d = (len(d_base) - 1) // 2
+    diff_vals = _DIFF_VALS_9 if max_d == 8 else np.arange(-max_d, max_d + 1, dtype=np.float64)
+    target = float(np.clip(p_eff_close_home, 0.02, 0.98))
+    lo, hi = -2.5, 2.5
+    for _ in range(36):
+        mid = 0.5 * (lo + hi)
+        w = np.exp(np.clip(mid * diff_vals, -20.0, 20.0))
+        d_try = d_base * w
+        d_try /= max(1e-12, float(d_try.sum()))
+        pw, pp, pl = ah_probs_from_diff_dist(d_try, ah_close_line)
+        denom = max(1e-9, pw + pl)
+        if (pw / denom) < target:
+            lo = mid
+        else:
+            hi = mid
+    w = np.exp(np.clip(0.5 * (lo + hi) * diff_vals, -20.0, 20.0))
+    d_out = d_base * w
+    return d_out / max(1e-12, float(d_out.sum()))
 
 
 def compute_live_motivation_vector(
@@ -718,6 +913,45 @@ class DeepPitchV3Engine:
             cur_exp - float(t_st[3]),
         ), matched
 
+    def _compute_rot_sr(self, team_c: str, lineup_players: List[Dict[str, Any]], gk_rec: Optional[Dict[str, Any]]) -> float:
+        """Causal Lineup Continuity / Turnover Rate: average rolling start-rate of today's starting XI."""
+        pl = self.bundle.get("players", {})
+        tsr = pl.get("team_start_rate", {}).get(team_c)
+        if not tsr:
+            return 0.65
+        out_name_map = pl.get("outfield_name_to_id", {})
+        gk_name_map = pl.get("gk_name_to_id", {})
+        all_xi: List[Dict[str, Any]] = []
+        if isinstance(gk_rec, dict):
+            all_xi.append(gk_rec)
+        for p in (lineup_players or [])[:10]:
+            if isinstance(p, dict):
+                all_xi.append(p)
+        if len(all_xi) < 8:
+            return 0.65
+        vals = []
+        for rec in all_xi[:11]:
+            pid = rec.get("id")
+            if pid is None and rec.get("name"):
+                nm = norm_player_name(str(rec.get("name")))
+                pid = out_name_map.get(nm) or gk_name_map.get(nm)
+            if pid is not None:
+                vals.append(float(tsr.get(int(pid), 0.0)))
+            else:
+                vals.append(0.0)
+        return float(np.mean(vals)) if vals else 0.65
+
+    def _get_team_xt(self, team_c: str) -> Tuple[float, float, float]:
+        """Returns (xt_for, xt_ag, xt_net) causal EMA for a team (fallback neutral if unseen)."""
+        xt_blk = self.bundle.get("xt_state") or {}
+        t_xt = xt_blk.get("team_xt") or {}
+        st = t_xt.get(team_c)
+        if st is not None and len(st) >= 2:
+            xf, xa = float(st[0]), float(st[1])
+            return xf, xa, xf - xa
+        prior_f = float(xt_blk.get("prior_xt_for", 1.80))
+        return prior_f, prior_f, 0.0
+
     def predict_match(
         self,
         div: str,
@@ -772,7 +1006,8 @@ class DeepPitchV3Engine:
 
         # Marco on pure Kalman (needed by Layer 5 Buttafuori to isolate player_shift vs kalman_shift!)
         marco_params = self.bundle["marco"]["params"]
-        p_kal_1x2, p_kal_o25 = marco_predict_single(lh_kal, la_kal, marco_params)
+        P_kal_mat, p_kal_1x2, p_kal_o25 = marco_predict_matrix(lh_kal, la_kal, marco_params)
+        d_kal_dist = matrix_to_diff_dist(P_kal_mat)
 
         # --- LAYER 2: 11 Players (GK Empirical Bayes + 10 Outfield Delta XI) ---
         linfo = lineup or {}
@@ -784,13 +1019,16 @@ class DeepPitchV3Engine:
         lh_gk = float(np.clip(lh_kal * math.exp(b_gk * gk_d_a), 0.15, 6.0))
         la_gk = float(np.clip(la_kal * math.exp(b_gk * gk_d_h), 0.15, 6.0))
 
-        # Apply Delta XI ONLY when FotMob has an actual predicted/confirmed lineup (never lastStarting11)
+        # Apply Delta XI & Turnover XI ONLY when FotMob has an actual predicted/confirmed lineup (never lastStarting11)
         if ltype.lower() not in ("unknown", "laststarting11", ""):
             dh, h_matched = self._compute_delta_xi(ht, linfo.get("home_outfield") or [], day_ord)
             da, a_matched = self._compute_delta_xi(at, linfo.get("away_outfield") or [], day_ord)
+            rot_sr_h = self._compute_rot_sr(ht, linfo.get("home_outfield") or [], linfo.get("home_gk"))
+            rot_sr_a = self._compute_rot_sr(at, linfo.get("away_outfield") or [], linfo.get("away_gk"))
         else:
             dh, h_matched = (0.0, 0.0, 0.0, 0.0), 0
             da, a_matched = (0.0, 0.0, 0.0, 0.0), 0
+            rot_sr_h, rot_sr_a = 0.65, 0.65
 
         xi_beta = np.asarray(self.bundle["players"]["xi_beta"], dtype=np.float64)
         xi_stds = np.asarray(self.bundle["players"]["xi_stds"], dtype=np.float64)
@@ -805,8 +1043,22 @@ class DeepPitchV3Engine:
         lh_v3 = float(np.clip(lh_gk * math.exp(xi_shift_h), 0.15, 6.0))
         la_v3 = float(np.clip(la_gk * math.exp(xi_shift_a), 0.15, 6.0))
 
+        # --- LAYER 2B (v3.1): FREE Non-Shot xT Lambda Adjustment (pre-Marco) ---
+        xt_f_h, xt_a_h, xt_net_h = self._get_team_xt(ht)
+        xt_f_a, xt_a_a, xt_net_a = self._get_team_xt(at)
+        xt_blk = self.bundle.get("xt_state") or {}
+        w_xt = float(xt_blk.get("w_xt_lambda", 0.0))
+        if abs(w_xt) > 1e-9:
+            xt_mu = float(xt_blk.get("xt_net_mean", 0.0))
+            xt_sd = max(1e-6, float(xt_blk.get("xt_net_std", 1.0)))
+            zx_h = float(np.clip((xt_net_h - xt_mu) / xt_sd, -3.5, 3.5))
+            zx_a = float(np.clip((xt_net_a - xt_mu) / xt_sd, -3.5, 3.5))
+            lh_v3 = float(np.clip(lh_v3 * math.exp(float(np.clip(w_xt * zx_h, -0.20, 0.20))), 0.15, 6.0))
+            la_v3 = float(np.clip(la_v3 * math.exp(float(np.clip(w_xt * zx_a, -0.20, 0.20))), 0.15, 6.0))
+
         # --- LAYER 3: Marco 9x9 Non-Stationary Markov Chain ---
-        p_marco_1x2, p_marco_o25 = marco_predict_single(lh_v3, la_v3, marco_params)
+        P_v3_mat, p_marco_1x2, p_marco_o25 = marco_predict_matrix(lh_v3, la_v3, marco_params)
+        d_v3_dist = matrix_to_diff_dist(P_v3_mat)
 
         # --- LAYER 4: Grouped-Ridge Logit Offset on 1X2 ONLY ---
         mot_vec = compute_live_motivation_vector(
@@ -865,7 +1117,7 @@ class DeepPitchV3Engine:
                 p_mkt_o25 = float(val_o)
 
         return {
-            "engine": "v3",
+            "engine": "v3.1",
             "division": div_key,
             "home_team": home_team,
             "away_team": away_team,
@@ -877,6 +1129,11 @@ class DeepPitchV3Engine:
             "gk_away": {"name": gk_name_a, "delta_abs": round(gk_d_a, 4)},
             "xi_shift": (round(xi_shift_h, 4), round(xi_shift_a, 4)),
             "xi_matched": (h_matched, a_matched),
+            "rot_sr": (round(rot_sr_h, 4), round(rot_sr_a, 4)),
+            "xt_for": (round(xt_f_h, 4), round(xt_f_a, 4)),
+            "xt_net": (round(xt_net_h, 4), round(xt_net_a, 4)),
+            "d_kal_dist": d_kal_dist,
+            "d_v3_dist": d_v3_dist,
             "p_kal_1x2": p_kal_1x2,
             "p_marco_1x2": p_marco_1x2,
             "p_v3_1x2": p_v3_1x2,
@@ -889,13 +1146,45 @@ class DeepPitchV3Engine:
             "cong_diff": float(c_diff),
         }
 
+    def predict_ah(
+        self,
+        pred: Dict[str, Any],
+        home_line: float,
+    ) -> Dict[str, Any]:
+        """Exact Marco 9x9 Asian Handicap pricing for a given Home handicap line."""
+        d_v3 = pred["d_v3_dist"]
+        d_kal = pred["d_kal_dist"]
+        pw_h, pp, pl_h = ah_probs_from_diff_dist(d_v3, home_line)
+        pw_k, pp_k, pl_k = ah_probs_from_diff_dist(d_kal, home_line)
+
+        denom_h = max(1e-9, pw_h + pl_h)
+        p_eff_h = pw_h / denom_h
+        p_eff_a = pl_h / denom_h
+
+        denom_k = max(1e-9, pw_k + pl_k)
+        p_eff_kh = pw_k / denom_k
+        p_eff_ka = pl_k / denom_k
+
+        return {
+            "home_line": float(home_line),
+            "p_win_h": float(pw_h),
+            "p_push": float(pp),
+            "p_lose_h": float(pl_h),
+            "p_eff_h": float(p_eff_h),
+            "p_eff_a": float(p_eff_a),
+            "p_eff_kal_h": float(p_eff_kh),
+            "p_eff_kal_a": float(p_eff_ka),
+            "fair_odds_h": float(1.0 / max(1e-6, p_eff_h)),
+            "fair_odds_a": float(1.0 / max(1e-6, p_eff_a)),
+        }
+
     def score_buttafuori_1x2(
         self,
         pred: Dict[str, Any],
         exec_odds_3: Tuple[float, float, float],
         sel_idx: int,
     ) -> Dict[str, Any]:
-        """Evaluates Layer 5 Buttafuori (1X2) for outcome index 0 ('1'), 1 ('X'), or 2 ('2')."""
+        """Evaluates Layer 5 Super-Buttafuori (1X2) for outcome index 0 ('1'), 1 ('X'), or 2 ('2')."""
         q1, qx, q2 = exec_odds_3
         q = float(exec_odds_3[sel_idx])
         vig = (1.0 / q1) + (1.0 / qx) + (1.0 / q2) - 1.0
@@ -917,11 +1206,24 @@ class DeepPitchV3Engine:
         md = float(pred.get("matchday", 15.0))
         is_core = 1.0 if (6.0 <= md <= 29.0) else 0.0
 
-        x_vec = np.array(
-            [vig, ev, q, player_shift, kalman_shift, is_H, is_X, is_core],
-            dtype=np.float64,
-        )
+        rot_h, rot_a = pred.get("rot_sr", (0.65, 0.65))
+        xt_h, xt_a = pred.get("xt_net", (0.0, 0.0))
+        rot_diff = float(rot_h) - float(rot_a)
+        xt_diff = float(xt_h) - float(xt_a)
+        rot_bet = rot_diff if sel_idx == 0 else (-rot_diff if sel_idx == 2 else -abs(rot_diff))
+        xt_bet = xt_diff if sel_idx == 0 else (-xt_diff if sel_idx == 2 else -abs(xt_diff))
+
         m1 = self.bundle["buttafuori"]["1x2"]
+        if len(m1["coef"]) >= 10:
+            x_vec = np.array(
+                [vig, ev, q, player_shift, kalman_shift, is_H, is_X, is_core, rot_bet, xt_bet],
+                dtype=np.float64,
+            )
+        else:
+            x_vec = np.array(
+                [vig, ev, q, player_shift, kalman_shift, is_H, is_X, is_core],
+                dtype=np.float64,
+            )
         score = _linear_ridge_predict(m1, x_vec)
         thr = float(m1.get("threshold", PORTFOLIO_CFG["thr_1x2"]))
         return {
@@ -932,6 +1234,8 @@ class DeepPitchV3Engine:
             "ev": ev,
             "player_shift": player_shift,
             "kalman_shift": kalman_shift,
+            "rot_bet": rot_bet,
+            "xt_bet": xt_bet,
         }
 
     def score_buttafuori_ou25(
@@ -940,7 +1244,7 @@ class DeepPitchV3Engine:
         exec_odds_2: Tuple[float, float],
         is_over: bool,
     ) -> Dict[str, Any]:
-        """Evaluates Layer 5 Buttafuori (O/U 2.5) for Over 2.5 (is_over=True) or Under 2.5."""
+        """Evaluates Layer 5 Super-Buttafuori (O/U 2.5) for Over 2.5 (is_over=True) or Under 2.5."""
         qo, qu = exec_odds_2
         q = float(qo if is_over else qu)
         vig = (1.0 / qo) + (1.0 / qu) - 1.0
@@ -960,11 +1264,23 @@ class DeepPitchV3Engine:
         player_shift = p_mod - p_kal
         kalman_shift = p_kal - p_open
 
-        x_vec = np.array(
-            [vig, ev, q, player_shift, kalman_shift, 1.0 if is_over else 0.0],
-            dtype=np.float64,
-        )
+        rot_h, rot_a = pred.get("rot_sr", (0.65, 0.65))
+        xtf_h, xtf_a = pred.get("xt_for", (1.80, 1.80))
+        sgn = 1.0 if is_over else -1.0
+        rot_bet = sgn * (float(rot_h) + float(rot_a))
+        xt_bet = sgn * (float(xtf_h) + float(xtf_a))
+
         m2 = self.bundle["buttafuori"]["ou25"]
+        if len(m2["coef"]) >= 8:
+            x_vec = np.array(
+                [vig, ev, q, player_shift, kalman_shift, 1.0 if is_over else 0.0, rot_bet, xt_bet],
+                dtype=np.float64,
+            )
+        else:
+            x_vec = np.array(
+                [vig, ev, q, player_shift, kalman_shift, 1.0 if is_over else 0.0],
+                dtype=np.float64,
+            )
         score = _linear_ridge_predict(m2, x_vec)
         thr = float(m2.get("threshold", PORTFOLIO_CFG["thr_ou25"]))
         return {
@@ -975,6 +1291,72 @@ class DeepPitchV3Engine:
             "ev": ev,
             "player_shift": player_shift,
             "kalman_shift": kalman_shift,
+            "rot_bet": rot_bet,
+            "xt_bet": xt_bet,
+        }
+
+    def score_buttafuori_ah(
+        self,
+        pred: Dict[str, Any],
+        home_line: float,
+        exec_odds_2: Tuple[float, float],
+        is_home: bool,
+        market_ah_avg: Optional[Tuple[float, float]] = None,
+    ) -> Dict[str, Any]:
+        """Evaluates Layer 5 Super-Buttafuori (Asian Handicap, Zero Pinnacle) for Home or Away side."""
+        qh, qa = exec_odds_2
+        q = float(qh if is_home else qa)
+        vig = (1.0 / qh) + (1.0 / qa) - 1.0
+
+        ah_p = self.predict_ah(pred, home_line)
+        p_win = ah_p["p_win_h"] if is_home else ah_p["p_lose_h"]
+        p_lose = ah_p["p_lose_h"] if is_home else ah_p["p_win_h"]
+        p_push = ah_p["p_push"]
+        p_eff = ah_p["p_eff_h"] if is_home else ah_p["p_eff_a"]
+        p_kal = ah_p["p_eff_kal_h"] if is_home else ah_p["p_eff_kal_a"]
+        # Unconditional EV per 1 unit staked (exact for quarter/half/integer AH!)
+        ev = p_win * (q - 1.0) - p_lose
+
+        if market_ah_avg is not None and len(market_ah_avg) == 2:
+            po_h = devig_two_way(market_ah_avg[0], market_ah_avg[1])
+            p_open = float(po_h if is_home else (1.0 - po_h)) if (po_h is not None and np.isfinite(po_h)) else ((1.0 / q) / ((1.0 / qh) + (1.0 / qa)))
+        else:
+            p_open = (1.0 / q) / ((1.0 / qh) + (1.0 / qa))
+
+        player_shift = p_eff - p_kal
+        kalman_shift = p_kal - p_open
+        abs_line = abs(float(home_line))
+        md = float(pred.get("matchday", 15.0))
+        is_core = 1.0 if (6.0 <= md <= 29.0) else 0.0
+
+        rot_h, rot_a = pred.get("rot_sr", (0.65, 0.65))
+        xt_h, xt_a = pred.get("xt_net", (0.0, 0.0))
+        sgn = 1.0 if is_home else -1.0
+        rot_bet = sgn * (float(rot_h) - float(rot_a))
+        xt_bet = sgn * (float(xt_h) - float(xt_a))
+
+        m_ah = self.bundle["buttafuori"]["ah"]
+        x_vec = np.array(
+            [vig, ev, q, player_shift, kalman_shift, abs_line, 1.0 if is_home else 0.0, p_push, is_core, rot_bet, xt_bet],
+            dtype=np.float64,
+        )
+        score = _linear_ridge_predict(m_ah, x_vec)
+        thr = float(m_ah.get("threshold", PORTFOLIO_CFG["thr_ah"]))
+        return {
+            "score": score,
+            "threshold": thr,
+            "passed": score >= thr,
+            "vig": vig,
+            "ev": ev,
+            "p_eff": p_eff,
+            "p_win": p_win,
+            "p_push": p_push,
+            "p_lose": p_lose,
+            "fair_odds": ah_p["fair_odds_h"] if is_home else ah_p["fair_odds_a"],
+            "player_shift": player_shift,
+            "kalman_shift": kalman_shift,
+            "rot_bet": rot_bet,
+            "xt_bet": xt_bet,
         }
 
     def update_kalman_with_completed_match(
@@ -1371,6 +1753,9 @@ class DeepPitchV3Engine:
 
         gk_ids: Dict[str, Optional[int]] = {"home": None, "away": None}
         xi_by_side = {"home": [], "away": []}
+        all_starters_by_side = {"home": set(), "away": set()}
+        all_players_by_side = {"home": set(), "away": set()}
+        xt_by_side = {"home": 0.0, "away": 0.0}
         appearances = []
 
         for side_key, side_lbl in (("homeTeam", "home"), ("awayTeam", "away")):
@@ -1388,6 +1773,24 @@ class DeepPitchV3Engine:
                     pname = str(p.get("name") or "").strip()
                     pinfo = pstats.get(str(pid)) or {}
                     flat = _flat_stats(pinfo)
+                    all_players_by_side[side_lbl].add(pid)
+                    if is_st == 1:
+                        all_starters_by_side[side_lbl].add(pid)
+
+                    def _fv(k: str) -> float:
+                        try:
+                            return float(flat.get(k) or 0.0)
+                        except Exception:
+                            return 0.0
+
+                    # Accumulate FREE Non-Shot xT proxy across all team players
+                    xt_by_side[side_lbl] += (
+                        0.012 * _fv("Passes into final third")
+                        + 0.025 * _fv("Touches in opposition box")
+                        + 0.070 * _fv("Chances created")
+                        + 0.450 * _fv("Expected assists (xA)")
+                    )
+
                     is_gk = (p.get("positionId") == 11) or (p.get("usualPlayingPositionId") == 0)
                     if is_gk:
                         if is_st == 1 and gk_ids[side_lbl] is None:
@@ -1405,12 +1808,6 @@ class DeepPitchV3Engine:
                     except Exception:
                         rat = np.nan
 
-                    def _fv(k: str) -> float:
-                        try:
-                            return float(flat.get(k) or 0.0)
-                        except Exception:
-                            return 0.0
-
                     off_v = (
                         0.30 * _fv("Chances created")
                         + 0.12 * _fv("Touches in opposition box")
@@ -1422,6 +1819,32 @@ class DeepPitchV3Engine:
                     if is_st == 1:
                         xi_by_side[side_lbl].append({"id": pid, "name": pname})
                     appearances.append((pid, pname, is_st, mins, rat, off_v, def_v))
+
+        # Update v3.1 causal FREE Non-Shot xT EMA & Lineup Continuity (Turnover) start-rate EMA
+        xt_blk = self.bundle.setdefault("xt_state", {"team_xt": {}, "w_xt_lambda": 0.0, "xt_net_mean": 0.0, "xt_net_std": 1.0, "prior_xt_for": 1.80})
+        t_xt = xt_blk.setdefault("team_xt", {})
+        a_xt = float(PORTFOLIO_CFG.get("xt_alpha", 0.14))
+        for tc, xf, xa_ in ((ht_c, xt_by_side["home"], xt_by_side["away"]), (at_c, xt_by_side["away"], xt_by_side["home"])):
+            if xf > 0.0 or xa_ > 0.0:
+                prev_xt = t_xt.get(tc)
+                if prev_xt is None:
+                    t_xt[tc] = [float(xf), float(xa_), 1]
+                else:
+                    n_xt = int(prev_xt[2])
+                    a_eff = max(a_xt, 1.0 / (n_xt + 1))
+                    prev_xt[0] = (1.0 - a_eff) * float(prev_xt[0]) + a_eff * float(xf)
+                    prev_xt[1] = (1.0 - a_eff) * float(prev_xt[1]) + a_eff * float(xa_)
+                    prev_xt[2] = n_xt + 1
+
+        tsr_all = pl.setdefault("team_start_rate", {})
+        a_sr = float(PORTFOLIO_CFG.get("rot_alpha", 0.12))
+        for tc, side_lbl in ((ht_c, "home"), (at_c, "away")):
+            st_set = all_starters_by_side[side_lbl]
+            if len(st_set) >= 9:
+                tsr = tsr_all.setdefault(tc, {})
+                known = set(tsr.keys()) | all_players_by_side[side_lbl]
+                for pid in known:
+                    tsr[pid] = (1.0 - a_sr) * float(tsr.get(pid, 0.0)) + a_sr * (1.0 if pid in st_set else 0.0)
 
         # Update team_xi EWMA BEFORE updating individual player states (strictly causal!)
         for tc, side_lbl in ((ht_c, "home"), (at_c, "away")):

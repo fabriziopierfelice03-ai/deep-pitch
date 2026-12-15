@@ -61,6 +61,7 @@ from src.v2_state_engine import (
 )
 from src.v3_engine import (
     BUTTAFUORI_1X2_COLS,
+    BUTTAFUORI_AH_COLS,
     BUTTAFUORI_OU_COLS,
     DEFAULT_V3_BUNDLE_PATH,
     KALMAN_CFG,
@@ -68,8 +69,12 @@ from src.v3_engine import (
     PLAYER_CFG,
     PORTFOLIO_CFG,
     TOP5_DIVS,
+    ah_probs_from_diff_dist,
     bfe_it_net_odds,
+    calibrate_diff_dist_to_ah_close,
     marco_predict_batch,
+    marco_predict_batch_with_matrix,
+    matrix_to_diff_dist,
     norm_player_name,
 )
 
@@ -661,6 +666,118 @@ def run_players_full_state(df26: pd.DataFrame, enr_key_to_idx: dict, n_hist: int
     return gk_h_hist, gk_a_hist, gk_h_26, gk_a_26, out_hist, out_26, players_state
 
 
+def build_causal_xt_and_rotation_full(df26: pd.DataFrame, enr_key_to_idx: dict, n_hist: int):
+    """
+    Strictly causal (t' < t) FREE Non-Shot xT Proxy & Lineup Continuity (Turnover) across 2016 -> 2026/27.
+    Uses FotMob player logs ALREADY on disk (passes_final_third, touches_opp_box, chances_created, xa, is_starter).
+    """
+    from collections import defaultdict
+    con = duckdb.connect()
+    q_m = """
+        SELECT fotmob_match_id, division, season, SUBSTR(CAST(match_date AS VARCHAR), 1, 10) AS match_date,
+               home_team, away_team
+        FROM '{path}'
+    """
+    df_m = pd.concat([
+        con.execute(q_m.format(path=FM_M_1625)).df(),
+        con.execute(q_m.format(path=FM_M_2526)).df(),
+        con.execute(q_m.format(path=FM_M_2627)).df(),
+    ], ignore_index=True)
+    df_m = df_m.drop_duplicates(subset=["fotmob_match_id"]).sort_values(["match_date", "fotmob_match_id"]).reset_index(drop=True)
+
+    q_p = """
+        SELECT fotmob_match_id, side, player_id, is_starter,
+               COALESCE(passes_final_third, 0.0) AS pf3,
+               COALESCE(touches_opp_box, 0.0) AS tob,
+               COALESCE(chances_created, 0.0) AS cc,
+               COALESCE(xa, 0.0) AS xa
+        FROM '{path}'
+    """
+    df_p = pd.concat([
+        con.execute(q_p.format(path=FM_P_1625)).df(),
+        con.execute(q_p.format(path=FM_P_2526)).df(),
+        con.execute(q_p.format(path=FM_P_2627)).df(),
+    ], ignore_index=True)
+    con.close()
+
+    df_p["xt_p"] = 0.012 * df_p["pf3"] + 0.025 * df_p["tob"] + 0.070 * df_p["cc"] + 0.450 * df_p["xa"]
+    by_m = defaultdict(lambda: {"home": [], "away": []})
+    for r in df_p.itertuples(index=False):
+        side = "home" if str(r.side).lower().startswith("h") else "away"
+        by_m[int(r.fotmob_match_id)][side].append((int(r.player_id), int(r.is_starter or 0), float(r.xt_p)))
+
+    enr_by_key = {}
+    for (div, mdt, ht, at), e_idx in enr_key_to_idx.items():
+        enr_by_key.setdefault((div, canon_team(ht), canon_team(at)), []).append((pd.Timestamp(mdt), e_idx))
+    mid_to_idx26 = {int(r.fotmob_match_id): i for i, r in enumerate(df26.itertuples(index=False)) if r.fotmob_match_id > 0}
+
+    a_xt = float(PORTFOLIO_CFG["xt_alpha"])
+    a_sr = float(PORTFOLIO_CFG["rot_alpha"])
+    t_xt = {}  # team_c -> [xt_for, xt_ag, n_games]
+    t_sr = {}  # team_c -> {player_id: ema_start_rate}
+
+    xt_hist = {"xt_f_h": np.full(n_hist, 1.80), "xt_a_h": np.full(n_hist, 1.80),
+               "xt_f_a": np.full(n_hist, 1.80), "xt_a_a": np.full(n_hist, 1.80),
+               "rot_h": np.full(n_hist, 0.65), "rot_a": np.full(n_hist, 0.65)}
+    xt_26 = {"xt_f_h": np.full(len(df26), 1.80), "xt_a_h": np.full(len(df26), 1.80),
+             "xt_f_a": np.full(len(df26), 1.80), "xt_a_a": np.full(len(df26), 1.80),
+             "rot_h": np.full(len(df26), 0.65), "rot_a": np.full(len(df26), 0.65)}
+
+    for r in df_m.itertuples(index=False):
+        mid = int(r.fotmob_match_id)
+        ps = by_m.get(mid)
+        if not ps or not ps["home"] or not ps["away"]:
+            continue
+        xi_h = [x[0] for x in ps["home"] if x[1] == 1]
+        xi_a = [x[0] for x in ps["away"] if x[1] == 1]
+        if len(xi_h) < 9 or len(xi_a) < 9:
+            continue
+        hc = canon_team(r.home_team)
+        ac = canon_team(r.away_team)
+        dt_ts = pd.Timestamp(r.match_date)
+
+        # 1) Record strictly causal pre-match features
+        if hc in t_xt and ac in t_xt and t_xt[hc][2] >= 4 and t_xt[ac][2] >= 4:
+            sr_h = float(np.mean([t_sr.get(hc, {}).get(pid, 0.0) for pid in xi_h]))
+            sr_a = float(np.mean([t_sr.get(ac, {}).get(pid, 0.0) for pid in xi_a]))
+            vals = (t_xt[hc][0], t_xt[hc][1], t_xt[ac][0], t_xt[ac][1], sr_h, sr_a)
+            i26 = mid_to_idx26.get(mid, -1)
+            if i26 >= 0:
+                xt_26["xt_f_h"][i26], xt_26["xt_a_h"][i26], xt_26["xt_f_a"][i26], xt_26["xt_a_a"][i26], xt_26["rot_h"][i26], xt_26["rot_a"][i26] = vals
+            elif r.season != "2026/2027":
+                e_idx = -1
+                for cdt, ce in enr_by_key.get((r.division, hc, ac), []):
+                    if abs((cdt - dt_ts).days) <= 7:
+                        e_idx = ce
+                        break
+                if e_idx >= 0:
+                    xt_hist["xt_f_h"][e_idx], xt_hist["xt_a_h"][e_idx], xt_hist["xt_f_a"][e_idx], xt_hist["xt_a_a"][e_idx], xt_hist["rot_h"][e_idx], xt_hist["rot_a"][e_idx] = vals
+
+        # 2) Update causal EMA states
+        xf_h = sum(x[2] for x in ps["home"])
+        xf_a = sum(x[2] for x in ps["away"])
+        for tc, xf, xa_, plist, xi_set in (
+            (hc, xf_h, xf_a, ps["home"], set(xi_h)),
+            (ac, xf_a, xf_h, ps["away"], set(xi_a)),
+        ):
+            if tc not in t_xt:
+                t_xt[tc] = [float(xf), float(xa_), 1]
+            else:
+                n_g = int(t_xt[tc][2])
+                a_e = max(a_xt, 1.0 / (n_g + 1))
+                t_xt[tc][0] = (1.0 - a_e) * t_xt[tc][0] + a_e * float(xf)
+                t_xt[tc][1] = (1.0 - a_e) * t_xt[tc][1] + a_e * float(xa_)
+                t_xt[tc][2] = n_g + 1
+            tsr = t_sr.setdefault(tc, {})
+            all_k = set(tsr.keys()) | {x[0] for x in plist}
+            for pid in all_k:
+                tsr[pid] = (1.0 - a_sr) * float(tsr.get(pid, 0.0)) + a_sr * (1.0 if pid in xi_set else 0.0)
+
+    # Prune tiny stale player start-rates (< 0.01) to keep bundle super compact
+    pruned_sr = {tc: {pid: round(v, 4) for pid, v in d.items() if v >= 0.01} for tc, d in t_sr.items()}
+    return xt_hist, xt_26, t_xt, pruned_sr
+
+
 def load_training_odds_map() -> dict:
     """Loads IT ADM + Betfair IT NET odds for 2019-2026 to fit Layer 5 Buttafuori."""
     mp = {}
@@ -723,9 +840,31 @@ def load_training_odds_map() -> dict:
                     qo_it = np.nanmax([gf("B365>2.5"), gf("Avg>2.5"), bfe_o])
                     qu_it = np.nanmax([gf("B365<2.5"), gf("Avg<2.5"), bfe_u])
 
+                def gf_signed(k):
+                    try:
+                        x = float(row.get(k, ""))
+                        return x if np.isfinite(x) else np.nan
+                    except Exception:
+                        return np.nan
+
+                ahh = gf_signed("AHh")
+                ah_b365_h, ah_b365_a = gf("B365AHH"), gf("B365AHA")
+                ahch = gf_signed("AHCh")
+                ah_cl_h, ah_cl_a = gf("PCAHH"), gf("PCAHA")
+                if np.isnan(ah_cl_h) or np.isnan(ah_cl_a):
+                    ah_cl_h, ah_cl_a = gf("BFECAHH"), gf("BFECAHA")
+                if np.isnan(ah_cl_h) or np.isnan(ah_cl_a):
+                    ah_cl_h, ah_cl_a = gf("AvgCAHH"), gf("AvgCAHA")
+                ah_op_h, ah_op_a = gf("PAHH"), gf("PAHA")
+                if np.isnan(ah_op_h) or np.isnan(ah_op_a):
+                    ah_op_h, ah_op_a = gf("AvgAHH"), gf("AvgAHA")
+
                 mp[key] = {
                     "po": po, "pc": pc, "q_it": q_it,
                     "po_op": po_op, "po_cl": po_cl, "qou_it": (qo_it, qu_it),
+                    "ahh": ahh, "ah_b365": (ah_b365_h, ah_b365_a),
+                    "ah_op": (ah_op_h, ah_op_a),
+                    "ahch": ahch, "ah_cl": (ah_cl_h, ah_cl_a),
                 }
 
     fd_top5 = os.path.join(SCRATCH_DIR, "fd_top5")
@@ -846,12 +985,61 @@ def main():
     lh_v3_26 = np.clip(lh_g26 * np.exp(np.clip(Xh_26 @ xi_beta, -clip_xi, clip_xi)), 0.15, 6.0)
     la_v3_26 = np.clip(la_g26 * np.exp(np.clip(Xa_26 @ xi_beta, -clip_xi, clip_xi)), 0.15, 6.0)
 
-    # 4. Layer 3 (Marco 9x9) & Layer 4 (Grouped-Ridge Motivation + Rest)
+    # 3B. v3.1 FREE Non-Shot xT & Lineup Continuity (Turnover) across 2016 -> 2026/27
+    print("\n[2B/5] Building v3.1 FREE Non-Shot xT & Turnover XI states across 2016 -> 2026/27...")
+    xt_hist, xt_26, team_xt_live, team_sr_live = build_causal_xt_and_rotation_full(df26, enr_key_to_idx, n_hist)
+    players_state["team_start_rate"] = team_sr_live
+
+    xt_net_h_hist = xt_hist["xt_f_h"] - xt_hist["xt_a_h"]
+    xt_net_a_hist = xt_hist["xt_f_a"] - xt_hist["xt_a_a"]
+    xt_net_h_26 = xt_26["xt_f_h"] - xt_26["xt_a_h"]
+    xt_net_a_26 = xt_26["xt_f_a"] - xt_26["xt_a_a"]
+
+    # Fit production pre-Marco FREE xT Poisson weight on 2019-2026 (L2=50)
+    xt_pool = np.concatenate([xt_net_h_hist[sl_1925], xt_net_a_hist[sl_1925], xt_net_h_26, xt_net_a_26])
+    xt_net_mean = float(np.mean(xt_pool))
+    xt_net_std = float(max(1e-6, np.std(xt_pool)))
+    zx_pool = np.clip((xt_pool - xt_net_mean) / xt_net_std, -3.5, 3.5)[:, None]
+    lam_v3_pool = np.concatenate([lh_v3_h[sl_1925], la_v3_h[sl_1925], lh_v3_26, la_v3_26])
+    log_lv3_pool = np.log(np.clip(lam_v3_pool, 1e-4, None))
+    w_xt_lambda = float(opt.minimize(
+        lambda w: float(
+            np.mean(np.exp(np.clip(log_lv3_pool + zx_pool @ w, -3.0, 2.5)) - g_pool * (log_lv3_pool + zx_pool @ w))
+            + 0.5 * 50.0 * np.sum(w ** 2) / len(g_pool)
+        ),
+        x0=np.zeros(1),
+        method="BFGS",
+    ).x[0])
+    prior_xt_for = float(np.mean(np.concatenate([xt_hist["xt_f_h"][sl_1925], xt_hist["xt_f_a"][sl_1925]])))
+    xt_state_bundle = {
+        "team_xt": team_xt_live,
+        "w_xt_lambda": w_xt_lambda,
+        "xt_net_mean": xt_net_mean,
+        "xt_net_std": xt_net_std,
+        "prior_xt_for": prior_xt_for,
+    }
+    print(f"    Teams xT indexed: {len(team_xt_live)} | Teams Turnover SR indexed: {len(team_sr_live)} | w_xt_lambda={w_xt_lambda:+.5f}")
+
+    # Apply pre-Marco FREE xT adjustment to lambdas
+    zxh_h = np.clip((xt_net_h_hist - xt_net_mean) / xt_net_std, -3.5, 3.5)
+    zxa_h = np.clip((xt_net_a_hist - xt_net_mean) / xt_net_std, -3.5, 3.5)
+    zxh_26 = np.clip((xt_net_h_26 - xt_net_mean) / xt_net_std, -3.5, 3.5)
+    zxa_26 = np.clip((xt_net_a_26 - xt_net_mean) / xt_net_std, -3.5, 3.5)
+    lh_v3_h = np.clip(lh_v3_h * np.exp(np.clip(w_xt_lambda * zxh_h, -0.20, 0.20)), 0.15, 6.0)
+    la_v3_h = np.clip(la_v3_h * np.exp(np.clip(w_xt_lambda * zxa_h, -0.20, 0.20)), 0.15, 6.0)
+    lh_v3_26 = np.clip(lh_v3_26 * np.exp(np.clip(w_xt_lambda * zxh_26, -0.20, 0.20)), 0.15, 6.0)
+    la_v3_26 = np.clip(la_v3_26 * np.exp(np.clip(w_xt_lambda * zxa_26, -0.20, 0.20)), 0.15, 6.0)
+
+    # 4. Layer 3 (Marco 9x9 full matrix) & Layer 4 (Grouped-Ridge Motivation + Rest)
     print("\n[3/5] Running Layer 3 (Marco 9x9) & fitting Layer 4 (Motivation + Rest)...")
-    p_kal_h, pok_h = marco_predict_batch(lh_h, la_h, MARCO_DEFAULT_PARAMS)
-    p_kal_26, pok_26 = marco_predict_batch(lh_26, la_26, MARCO_DEFAULT_PARAMS)
-    p_m_h, po_h = marco_predict_batch(lh_v3_h, la_v3_h, MARCO_DEFAULT_PARAMS)
-    p_m_26, po_26 = marco_predict_batch(lh_v3_26, la_v3_26, MARCO_DEFAULT_PARAMS)
+    P_kal_h, p_kal_h, pok_h = marco_predict_batch_with_matrix(lh_h, la_h, MARCO_DEFAULT_PARAMS)
+    P_kal_26, p_kal_26, pok_26 = marco_predict_batch_with_matrix(lh_26, la_26, MARCO_DEFAULT_PARAMS)
+    P_m_h, p_m_h, po_h = marco_predict_batch_with_matrix(lh_v3_h, la_v3_h, MARCO_DEFAULT_PARAMS)
+    P_m_26, p_m_26, po_26 = marco_predict_batch_with_matrix(lh_v3_26, la_v3_26, MARCO_DEFAULT_PARAMS)
+    D_kal_h = matrix_to_diff_dist(P_kal_h)
+    D_kal_26 = matrix_to_diff_dist(P_kal_26)
+    D_v3_h = matrix_to_diff_dist(P_m_h)
+    D_v3_26 = matrix_to_diff_dist(P_m_26)
 
     Xm_h = df_mot_hist[MOT_COLS].values.astype(np.float64)
     Xm_26 = df_mot26[MOT_COLS].values.astype(np.float64)
@@ -903,26 +1091,41 @@ def main():
     }
     print(f"    Production Piano 4 alpha={a_prod:.4f}, b={[round(float(v), 4) for v in b_prod]}")
 
-    # 5. Layer 5: Causal Ridge Meta-Labeler ("Il Buttafuori", alpha=500) on ALL 2019-2026 IT ADM + BFE IT NET!
-    print("\n[4/5] Fitting Layer 5 Buttafuori (1X2 & O/U 2.5, Ridge alpha=500) on 2019-2026...")
+    # 5. Layer 5: Super-Buttafuori (1X2, O/U 2.5 & Asian Handicap, Ridge alpha=500, ZERO Pinnacle)
+    print("\n[4/5] Fitting Layer 5 Super-Buttafuori (1X2, O/U 2.5 & AH, Ridge alpha=500, Zero Pinnacle) on 2019-2026...")
     mp = load_training_odds_map()
     r1x2 = []
     rou = []
+    rah = []
     blocks = [
         (df_enr_hist["Division"].values[6500:n_hist], df_enr_hist["MatchDate"].values[6500:n_hist],
          df_enr_hist["HomeTeam"].values[6500:n_hist], df_enr_hist["AwayTeam"].values[6500:n_hist],
          df_enr_hist["giornata_stagione"].values[6500:n_hist],
-         p_v3_h_causal[6500:n_hist], p_kal_h[6500:n_hist], po_h[6500:n_hist], pok_h[6500:n_hist]),
+         p_v3_h_causal[6500:n_hist], p_kal_h[6500:n_hist], po_h[6500:n_hist], pok_h[6500:n_hist],
+         D_v3_h[6500:n_hist], D_kal_h[6500:n_hist],
+         xt_hist["rot_h"][6500:n_hist], xt_hist["rot_a"][6500:n_hist],
+         xt_net_h_hist[6500:n_hist], xt_net_a_hist[6500:n_hist],
+         xt_hist["xt_f_h"][6500:n_hist], xt_hist["xt_f_a"][6500:n_hist]),
         (df26["Division"].values, df26["MatchDate"].values,
          df26["HomeTeam"].values, df26["AwayTeam"].values, md26,
-         p_v3_26_causal, p_kal_26, po_26, pok_26),
+         p_v3_26_causal, p_kal_26, po_26, pok_26,
+         D_v3_26, D_kal_26,
+         xt_26["rot_h"], xt_26["rot_a"],
+         xt_net_h_26, xt_net_a_26,
+         xt_26["xt_f_h"], xt_26["xt_f_a"]),
     ]
-    for divs, dates, hts, ats, mds, pv, pk, pom, pok in blocks:
+    for divs, dates, hts, ats, mds, pv, pk, pom, pok, dv3, dkal, rh_arr, ra_arr, xnh_arr, xna_arr, xfh_arr, xfa_arr in blocks:
         for i in range(len(divs)):
             mk = (divs[i], dates[i], canon_team(hts[i]), canon_team(ats[i]))
             it = mp.get(mk)
             if not it:
                 continue
+            rot_diff = float(rh_arr[i] - ra_arr[i])
+            xt_diff = float(xnh_arr[i] - xna_arr[i])
+            rot_sum = float(rh_arr[i] + ra_arr[i])
+            xtf_sum = float(xfh_arr[i] + xfa_arr[i])
+            is_core = 1.0 if (6 <= mds[i] <= 29) else 0.0
+
             if it["po"] is not None and it["pc"] is not None:
                 qarr = it["q_it"]
                 if all(np.isfinite(x) and x > 1.02 for x in qarr):
@@ -931,15 +1134,20 @@ def main():
                     k = int(np.argmax(evs))
                     if 0.025 <= evs[k] <= 0.120:
                         q = qarr[k]
+                        rot_b = rot_diff if k == 0 else (-rot_diff if k == 2 else -abs(rot_diff))
+                        xt_b = xt_diff if k == 0 else (-xt_diff if k == 2 else -abs(xt_diff))
                         r1x2.append({
                             "vig": vig, "ev": evs[k], "odds": q,
                             "player_shift": pv[i, k] - pk[i, k],
                             "kalman_shift": pk[i, k] - it["po"][k],
                             "is_H": 1.0 if k == 0 else 0.0,
                             "is_X": 1.0 if k == 1 else 0.0,
-                            "is_core": 1.0 if (6 <= mds[i] <= 29) else 0.0,
+                            "is_core": is_core,
+                            "rot_bet": rot_b,
+                            "xt_bet": xt_b,
                             "clv": it["pc"][k] * q - 1.0,
                         })
+
             po_op, po_cl = it["po_op"], it["po_cl"]
             qo, qu = it["qou_it"]
             if (
@@ -956,15 +1164,72 @@ def main():
                 elif ev_u > ev_o and 0.025 <= ev_u <= 0.120:
                     side, pm, pkk, po_, pc_, q, ev = 0.0, 1.0 - pom[i], 1.0 - pok[i], 1.0 - po_op, 1.0 - po_cl, qu, ev_u
                 else:
-                    continue
-                rou.append({
-                    "vig": vig_ou, "ev": ev, "odds": q,
-                    "player_shift": pm - pkk, "kalman_shift": pkk - po_,
-                    "is_over": side, "clv": pc_ * q - 1.0,
-                })
+                    side = None
+                if side is not None:
+                    sgn = 1.0 if side > 0.5 else -1.0
+                    rou.append({
+                        "vig": vig_ou, "ev": ev, "odds": q,
+                        "player_shift": pm - pkk, "kalman_shift": pkk - po_,
+                        "is_over": side,
+                        "rot_bet": sgn * rot_sum,
+                        "xt_bet": sgn * xtf_sum,
+                        "clv": pc_ * q - 1.0,
+                    })
+
+            # Asian Handicap (B365_AH execution vs Pinnacle Closing AH)
+            ahh = it.get("ahh", np.nan)
+            ahch = it.get("ahch", np.nan)
+            qh_ah, qa_ah = it.get("ah_b365", (np.nan, np.nan))
+            qch_ah, qca_ah = it.get("ah_cl", (np.nan, np.nan))
+            qoh_ah, qoa_ah = it.get("ah_op", (np.nan, np.nan))
+            if (
+                np.isfinite(ahh) and abs(ahh) <= 2.25
+                and np.isfinite(qh_ah) and np.isfinite(qa_ah) and qh_ah > 1.05 and qa_ah > 1.05
+                and np.isfinite(ahch) and np.isfinite(qch_ah) and np.isfinite(qca_ah)
+                and qch_ah > 1.05 and qca_ah > 1.05
+            ):
+                pw_h, pp_h, pl_h = ah_probs_from_diff_dist(dv3[i], float(ahh))
+                pw_k, pp_k, pl_k = ah_probs_from_diff_dist(dkal[i], float(ahh))
+                p_eff_h = pw_h / max(1e-9, pw_h + pl_h)
+                p_eff_a = pl_h / max(1e-9, pw_h + pl_h)
+                p_kal_h_ah = pw_k / max(1e-9, pw_k + pl_k)
+                p_kal_a_ah = pl_k / max(1e-9, pw_k + pl_k)
+                ev_h = pw_h * (qh_ah - 1.0) - pl_h
+                ev_a = pl_h * (qa_ah - 1.0) - pw_h
+                if ev_h >= ev_a:
+                    is_h_ah, q_ah, ev_ah, peff, pkal_ah = 1.0, qh_ah, ev_h, p_eff_h, p_kal_h_ah
+                else:
+                    is_h_ah, q_ah, ev_ah, peff, pkal_ah = 0.0, qa_ah, ev_a, p_eff_a, p_kal_a_ah
+                if 0.020 <= ev_ah <= 0.120 and 1.45 <= q_ah <= 3.20:
+                    vig_ah = (1.0 / qh_ah) + (1.0 / qa_ah) - 1.0
+                    p_op_h = devig_two_way(qoh_ah, qoa_ah) if (np.isfinite(qoh_ah) and np.isfinite(qoa_ah)) else devig_two_way(qh_ah, qa_ah)
+                    if p_op_h is None or not np.isfinite(p_op_h):
+                        continue
+                    p_op_ah = float(p_op_h if is_h_ah > 0.5 else (1.0 - p_op_h))
+                    p_cl_h = devig_two_way(qch_ah, qca_ah)
+                    if p_cl_h is None or not np.isfinite(p_cl_h):
+                        continue
+                    # Exact closing CLV (cross-line calibrated if closing line moved!)
+                    d_close = calibrate_diff_dist_to_ah_close(dv3[i], float(ahch), float(p_cl_h))
+                    pw_c, pp_c, pl_c = ah_probs_from_diff_dist(d_close, float(ahh))
+                    clv_ah = (pw_c * (q_ah - 1.0) - pl_c) if is_h_ah > 0.5 else (pl_c * (q_ah - 1.0) - pw_c)
+                    sgn = 1.0 if is_h_ah > 0.5 else -1.0
+                    rah.append({
+                        "vig": vig_ah, "ev": ev_ah, "odds": q_ah,
+                        "player_shift": peff - pkal_ah,
+                        "kalman_shift": pkal_ah - p_op_ah,
+                        "abs_line": abs(float(ahh)),
+                        "is_home": is_h_ah,
+                        "p_push": pp_h,
+                        "is_core": is_core,
+                        "rot_bet": sgn * rot_diff,
+                        "xt_bet": sgn * xt_diff,
+                        "clv": float(clv_ah),
+                    })
 
     D1 = pd.DataFrame(r1x2).dropna()
     D2 = pd.DataFrame(rou).dropna()
+    D3 = pd.DataFrame(rah).dropna()
 
     sc1 = StandardScaler().fit(D1[BUTTAFUORI_1X2_COLS].values)
     m1 = Ridge(alpha=500.0).fit(sc1.transform(D1[BUTTAFUORI_1X2_COLS].values), D1["clv"].values)
@@ -972,11 +1237,17 @@ def main():
     sc2 = StandardScaler().fit(D2[BUTTAFUORI_OU_COLS].values)
     m2 = Ridge(alpha=500.0).fit(sc2.transform(D2[BUTTAFUORI_OU_COLS].values), D2["clv"].values)
 
-    print(f"    Buttafuori 1X2 (n={len(D1)}): intercept={m1.intercept_:+.4f}")
+    sc3 = StandardScaler().fit(D3[BUTTAFUORI_AH_COLS].values)
+    m3 = Ridge(alpha=500.0).fit(sc3.transform(D3[BUTTAFUORI_AH_COLS].values), D3["clv"].values)
+
+    print(f"    Super-Buttafuori 1X2 (n={len(D1)}): intercept={m1.intercept_:+.4f}")
     for c, w in zip(BUTTAFUORI_1X2_COLS, m1.coef_):
         print(f"      {c:14s}: {w:+.4f}")
-    print(f"    Buttafuori O/U (n={len(D2)}): intercept={m2.intercept_:+.4f}")
+    print(f"    Super-Buttafuori O/U (n={len(D2)}): intercept={m2.intercept_:+.4f}")
     for c, w in zip(BUTTAFUORI_OU_COLS, m2.coef_):
+        print(f"      {c:14s}: {w:+.4f}")
+    print(f"    Super-Buttafuori AH  (n={len(D3)}): intercept={m3.intercept_:+.4f}")
+    for c, w in zip(BUTTAFUORI_AH_COLS, m3.coef_):
         print(f"      {c:14s}: {w:+.4f}")
 
     buttafuori_bundle = {
@@ -996,16 +1267,25 @@ def main():
             "intercept": float(m2.intercept_),
             "threshold": float(PORTFOLIO_CFG["thr_ou25"]),
         },
+        "ah": {
+            "features": list(BUTTAFUORI_AH_COLS),
+            "mean": sc3.mean_.astype(np.float64),
+            "scale": sc3.scale_.astype(np.float64),
+            "coef": m3.coef_.astype(np.float64),
+            "intercept": float(m3.intercept_),
+            "threshold": float(PORTFOLIO_CFG["thr_ah"]),
+        },
     }
 
-    # 6. Save clean production bundle
+    # 6. Save clean production bundle (DeepPitch v3.1 Full P5)
     bundle = {
-        "version": "3.0.0",
-        "brand": "DeepPitch v3",
+        "version": "3.1.0",
+        "brand": "DeepPitch v3.1",
         "built_utc": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "trained_through": str(df27["MatchDate"].max()),
         "kalman": kal_bundle,
         "players": players_state,
+        "xt_state": xt_state_bundle,
         "marco": {"params": list(MARCO_DEFAULT_PARAMS)},
         "piano4": piano4_bundle,
         "buttafuori": buttafuori_bundle,

@@ -25,7 +25,15 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from src.v2_state_engine import canon_team, devig_shin_single, devig_two_way
+from src.v2_state_engine import canon_team, devig_shin_single, devig_two_way, infer_market_lambdas
+from src.v3_engine import (
+    ah_probs_from_diff_dist,
+    ah_settle_unit_pnl,
+    calibrate_diff_dist_to_ah_close,
+    marco_predict_matrix,
+    matrix_to_diff_dist,
+    parse_ah_bet_label,
+)
 
 TRACKING_CSV = os.path.join(BASE_DIR, "tracking_2026_2027.csv")
 TRACKING_T45M_CSV = os.path.join(BASE_DIR, "tracking_t45m_2026_2027.csv")
@@ -61,7 +69,9 @@ def parse_float_safe(val: Any) -> Optional[float]:
 def evaluate_bet_outcome(bet: str, home_score: int, away_score: int) -> Tuple[str, bool]:
     """
     Returns (actual_result_str, is_bet_won).
-    actual_result_str: '1', 'X', or '2'
+    For 1X2: actual_result_str is '1', 'X', or '2'.
+    For O/U 2.5: actual_result_str is 'Over 2.5' or 'Under 2.5'.
+    For AH: actual_result_str is 'AH WIN', 'AH HALF-WIN', 'AH PUSH', 'AH HALF-LOSS', or 'AH LOSS'.
     """
     if home_score > away_score:
         actual = "1"
@@ -71,6 +81,12 @@ def evaluate_bet_outcome(bet: str, home_score: int, away_score: int) -> Tuple[st
         actual = "2"
 
     bet_clean = bet.strip()
+    ah_parsed = parse_ah_bet_label(bet_clean)
+    if ah_parsed is not None:
+        is_home, own_line = ah_parsed
+        res_lbl, unit_pnl = ah_settle_unit_pnl(home_score, away_score, is_home, own_line, 2.0)
+        return res_lbl, (unit_pnl > 0.0)
+
     won = False
     if bet_clean == "1":
         won = (home_score > away_score)
@@ -85,13 +101,38 @@ def evaluate_bet_outcome(bet: str, home_score: int, away_score: int) -> Tuple[st
     elif bet_clean == "12":
         won = (home_score != away_score)
     elif bet_clean == "Over 2.5":
+        actual = "Over 2.5" if (home_score + away_score) >= 3 else "Under 2.5"
         won = ((home_score + away_score) >= 3)
     elif bet_clean == "Under 2.5":
+        actual = "Over 2.5" if (home_score + away_score) >= 3 else "Under 2.5"
         won = ((home_score + away_score) < 3)
     else:
         won = (actual == bet_clean)
 
     return actual, won
+
+
+def evaluate_bet_settlement(
+    bet: str,
+    home_score: int,
+    away_score: int,
+    odds: float,
+    stake: float,
+) -> Tuple[str, float]:
+    """
+    Exact universal settlement returning (result_label, profit_eur).
+    Handles 1X2, Double Chance, O/U 2.5, and Asian Handicap (win, half-win, push, half-loss, loss).
+    """
+    bet_clean = bet.strip()
+    ah_parsed = parse_ah_bet_label(bet_clean)
+    if ah_parsed is not None:
+        is_home, own_line = ah_parsed
+        res_lbl, unit_pnl = ah_settle_unit_pnl(home_score, away_score, is_home, own_line, odds)
+        return res_lbl, round(stake * unit_pnl, 2)
+
+    actual_res, won = evaluate_bet_outcome(bet_clean, home_score, away_score)
+    profit = round(stake * (odds - 1.0), 2) if won else round(-stake, 2)
+    return actual_res, profit
 
 
 def rechain_bankroll(rows: List[List[str]]) -> None:
@@ -207,6 +248,16 @@ def load_fd_2627_closing_index() -> Dict[Tuple[str, str, str], List[Dict[str, An
                         p_close_o25 = float(cand_p)
                         break
 
+                ahch_val = parse_float_safe(row.get("AHCh"))
+                if ahch_val is None:
+                    ahch_val = parse_float_safe(row.get("AHh"))
+                p_close_ah_home = None
+                for k_ah, k_aa in (("PCAHH", "PCAHA"), ("BFECAHH", "BFECAHA"), ("AvgCAHH", "AvgCAHA"), ("B365CAHH", "B365CAHA")):
+                    cand_ah = devig_two_way(_gf(k_ah), _gf(k_aa))
+                    if _valid_p(cand_ah):
+                        p_close_ah_home = float(cand_ah)
+                        break
+
                 ht_c = canon_team(row.get("HomeTeam", ""))
                 at_c = canon_team(row.get("AwayTeam", ""))
                 index.setdefault((div, ht_c, at_c), []).append({
@@ -215,6 +266,8 @@ def load_fd_2627_closing_index() -> Dict[Tuple[str, str, str], List[Dict[str, An
                     "away_score": int(ag),
                     "p_close_1x2": p_close_1x2,
                     "p_close_o25": p_close_o25,
+                    "ah_close_line": ahch_val,
+                    "p_close_ah_home": p_close_ah_home,
                 })
     return index
 
@@ -355,6 +408,72 @@ def _eval_bet_from_result_label(bet_col: str, result_label: str) -> Optional[boo
     return None
 
 
+def _eval_unit_pnl_from_result_label(bet_col: str, result_label: str, odds: float) -> Optional[float]:
+    b = bet_col.strip()
+    r = result_label.strip()
+    if parse_ah_bet_label(b) is not None:
+        if r == "AH WIN":
+            return odds - 1.0
+        if r == "AH HALF-WIN":
+            return 0.5 * (odds - 1.0)
+        if r == "AH PUSH":
+            return 0.0
+        if r == "AH HALF-LOSS":
+            return -0.5
+        if r == "AH LOSS":
+            return -1.0
+        return None
+    won = _eval_bet_from_result_label(b, r)
+    if won is None:
+        return None
+    return (odds - 1.0) if won else -1.0
+
+
+def _compute_ah_closing_clv(
+    fd_rec: Dict[str, Any],
+    is_home: bool,
+    bet_own_line: float,
+    exec_odds: float,
+    sharp_odds: float,
+) -> Optional[Tuple[float, float, float]]:
+    """
+    Returns (closing_fair_eff_prob, clv_it_pct, clv_sharp_pct) for an Asian Handicap bet.
+    Uses exact same-line Pinnacle devig when AHCh matches, and exact Marco cross-line calibration
+    when the closing Pinnacle line moved by +-0.25/+-0.5 before kickoff.
+    """
+    ah_cl_line = fd_rec.get("ah_close_line")
+    p_cl_ah_h = fd_rec.get("p_close_ah_home")
+    if ah_cl_line is None or p_cl_ah_h is None:
+        return None
+    home_line = float(bet_own_line) if is_home else float(-bet_own_line)
+    p1x2_cl = fd_rec.get("p_close_1x2")
+    po25_cl = fd_rec.get("p_close_o25")
+
+    # Build closing goal-diff distribution from closing 1X2 + O/U2.5 (fallback neutral lambdas)
+    if p1x2_cl is not None:
+        lam_ch, lam_ca = infer_market_lambdas(
+            float(p1x2_cl[0]), float(p1x2_cl[1]), float(p1x2_cl[2]),
+            float(po25_cl) if po25_cl is not None else float("nan"),
+            float(ah_cl_line),
+        )
+    else:
+        lam_ch, lam_ca = 1.35, 1.25
+    P_cl, _, _ = marco_predict_matrix(float(lam_ch), float(lam_ca))
+    d_base = matrix_to_diff_dist(P_cl)
+    d_cal = calibrate_diff_dist_to_ah_close(d_base, float(ah_cl_line), float(p_cl_ah_h))
+
+    pw, pp, pl = ah_probs_from_diff_dist(d_cal, home_line)
+    if is_home:
+        p_eff = pw / max(1e-9, pw + pl)
+        clv_it = (pw * (exec_odds - 1.0) - pl) * 100.0
+        clv_sh = (pw * (sharp_odds - 1.0) - pl) * 100.0
+    else:
+        p_eff = pl / max(1e-9, pw + pl)
+        clv_it = (pl * (exec_odds - 1.0) - pw) * 100.0
+        clv_sh = (pl * (sharp_odds - 1.0) - pw) * 100.0
+    return float(p_eff), float(clv_it), float(clv_sh)
+
+
 def settle_benchmark_v3(
     csv_path: str = BENCHMARK_V3_CSV,
     feed_ticks: Optional[List[Dict[str, Any]]] = None,
@@ -400,12 +519,9 @@ def settle_benchmark_v3(
         stake_val = parse_float_safe(row.get("Stake_Euro")) or 15.0
 
         if need_result and hs is not None and as_ is not None:
-            actual_res, won = evaluate_bet_outcome(bet_col, hs, as_)
-            if bet_col in ("Over 2.5", "Under 2.5"):
-                actual_res = "Over 2.5" if (hs + as_) >= 3 else "Under 2.5"
+            actual_res, prof_it = evaluate_bet_settlement(bet_col, hs, as_, exec_odds, stake_val)
+            _, prof_sh = evaluate_bet_settlement(bet_col, hs, as_, sharp_odds, stake_val)
             row["Result"] = actual_res
-            prof_it = round(stake_val * (exec_odds - 1.0), 2) if won else round(-stake_val, 2)
-            prof_sh = round(stake_val * (sharp_odds - 1.0), 2) if won else round(-stake_val, 2)
             row["Profit_IT"] = f"+{prof_it:.2f}" if prof_it >= 0 else f"{prof_it:.2f}"
             row["Profit_Sharp"] = f"+{prof_sh:.2f}" if prof_sh >= 0 else f"{prof_sh:.2f}"
             updated += 1
@@ -413,11 +529,12 @@ def settle_benchmark_v3(
             tr_rec = tracking_idx.get((date_col, league_col, match_col, bet_col))
             if tr_rec is not None:
                 res_lbl = tr_rec["result"]
-                won_opt = _eval_bet_from_result_label(bet_col, res_lbl)
-                if won_opt is not None:
+                upnl_it = _eval_unit_pnl_from_result_label(bet_col, res_lbl, exec_odds)
+                upnl_sh = _eval_unit_pnl_from_result_label(bet_col, res_lbl, sharp_odds)
+                if upnl_it is not None and upnl_sh is not None:
                     row["Result"] = res_lbl
-                    prof_it = round(stake_val * (exec_odds - 1.0), 2) if won_opt else round(-stake_val, 2)
-                    prof_sh = round(stake_val * (sharp_odds - 1.0), 2) if won_opt else round(-stake_val, 2)
+                    prof_it = round(stake_val * upnl_it, 2)
+                    prof_sh = round(stake_val * upnl_sh, 2)
                     row["Profit_IT"] = f"+{prof_it:.2f}" if prof_it >= 0 else f"{prof_it:.2f}"
                     row["Profit_Sharp"] = f"+{prof_sh:.2f}" if prof_sh >= 0 else f"{prof_sh:.2f}"
                     updated += 1
@@ -428,22 +545,32 @@ def settle_benchmark_v3(
                     updated += 1
 
         if need_clv and fd_rec is not None:
-            p_cl = None
-            if bet_col in ("1", "X", "2") and fd_rec.get("p_close_1x2") is not None:
-                idx = {"1": 0, "X": 1, "2": 2}[bet_col]
-                p_cl = float(fd_rec["p_close_1x2"][idx])
-            elif bet_col == "Over 2.5" and fd_rec.get("p_close_o25") is not None:
-                p_cl = float(fd_rec["p_close_o25"])
-            elif bet_col == "Under 2.5" and fd_rec.get("p_close_o25") is not None:
-                p_cl = 1.0 - float(fd_rec["p_close_o25"])
+            ah_parsed = parse_ah_bet_label(bet_col)
+            if ah_parsed is not None:
+                ah_clv = _compute_ah_closing_clv(fd_rec, ah_parsed[0], ah_parsed[1], exec_odds, sharp_odds)
+                if ah_clv is not None:
+                    p_cl_eff, clv_it, clv_sh = ah_clv
+                    row["Closing_Fair_Prob"] = f"{p_cl_eff*100.0:.2f}%"
+                    row["Realized_CLV_IT"] = f"{clv_it:+.2f}%"
+                    row["Realized_CLV_Sharp"] = f"{clv_sh:+.2f}%"
+                    updated += 1
+            else:
+                p_cl = None
+                if bet_col in ("1", "X", "2") and fd_rec.get("p_close_1x2") is not None:
+                    idx = {"1": 0, "X": 1, "2": 2}[bet_col]
+                    p_cl = float(fd_rec["p_close_1x2"][idx])
+                elif bet_col == "Over 2.5" and fd_rec.get("p_close_o25") is not None:
+                    p_cl = float(fd_rec["p_close_o25"])
+                elif bet_col == "Under 2.5" and fd_rec.get("p_close_o25") is not None:
+                    p_cl = 1.0 - float(fd_rec["p_close_o25"])
 
-            if p_cl is not None and 0.01 < p_cl < 0.99:
-                clv_it = (p_cl * exec_odds - 1.0) * 100.0
-                clv_sh = (p_cl * sharp_odds - 1.0) * 100.0
-                row["Closing_Fair_Prob"] = f"{p_cl*100.0:.2f}%"
-                row["Realized_CLV_IT"] = f"{clv_it:+.2f}%"
-                row["Realized_CLV_Sharp"] = f"{clv_sh:+.2f}%"
-                updated += 1
+                if p_cl is not None and 0.01 < p_cl < 0.99:
+                    clv_it = (p_cl * exec_odds - 1.0) * 100.0
+                    clv_sh = (p_cl * sharp_odds - 1.0) * 100.0
+                    row["Closing_Fair_Prob"] = f"{p_cl*100.0:.2f}%"
+                    row["Realized_CLV_IT"] = f"{clv_it:+.2f}%"
+                    row["Realized_CLV_Sharp"] = f"{clv_sh:+.2f}%"
+                    updated += 1
 
     if updated > 0:
         br_it = 1000.0
@@ -519,18 +646,13 @@ def settle_open_matches(
             )
 
             if home_score is not None and away_score is not None:
-                actual_res, won = evaluate_bet_outcome(bet_col, home_score, away_score)
-                if won:
-                    profit = round(stake_val * (odds_val - 1.0), 2)
-                    prof_str = f"+{profit:.2f}"
-                else:
-                    profit = round(-stake_val, 2)
-                    prof_str = f"{profit:.2f}"
+                actual_res, profit = evaluate_bet_settlement(bet_col, home_score, away_score, odds_val, stake_val)
+                prof_str = f"+{profit:.2f}" if profit >= 0 else f"{profit:.2f}"
 
                 r[9] = actual_res
                 r[10] = prof_str
                 settled_count += 1
-                verdict = "VINTA" if won else "PERSA"
+                verdict = "VINTA" if profit > 0 else ("PUSH" if profit == 0 else "PERSA")
                 settled_details.append(
                     f"  - {match_col} ({home_score}-{away_score} FT): Esito {actual_res} | Pre {bet_col} @ {odds_val} | {verdict} ({prof_str} EUR)"
                 )

@@ -10,6 +10,13 @@ env/
 matches_enriched_xg_top5_2014_2026.csv
 data/matches_enriched_xg_*.csv
 models/*_weights.*
+models/*.pkl
+models/*.pt
+models/*.pth
+models/*.joblib
+models/*.npz
+models/*.onnx
+models/*.h5
 *.exe
 *.o
 *.obj
