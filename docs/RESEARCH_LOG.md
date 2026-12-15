@@ -20,11 +20,15 @@
 | **L3** | **Marco `9×9` Non-Stationary Markov Chain** | Beats Dixon-Coles on identical `(lam_H, lam_A)` for both `1X2` and `O/U 2.5` | Exact coherent `1X2` + `O/U 2.5` distribution (`scale = 1.023`) | Captures late-game score-state urgency (`-1: 1.098x`, `0 late: 0.924x`) |
 | **L4** | **Grouped-Ridge Motivation (8) + Rest (2) on `1X2`** | `lam_mot = 100`, `lam_rest = 2000` directly on `log(p_marco)` | Improves late-season & congested-schedule calibration (`MD 30–38`) | Zero black-box variance; strictly linear in log-probability space |
 | **L5** | **Causal Ridge Meta-Labeler ("Il Buttafuori", `alpha = 500`)** | Filters adverse-selection traps (`Solo Kalman -3.41% CLV`) | `1X2` IT CLV **`+1.45%`**, `O/U 2.5` IT CLV **`-0.86% → +0.90%` (`p = 0.0030`)** | Combined 2Y Blind IT portfolio (`ADM + Betfair IT NET -4.5%`): **`+1.27% CLV` (`p < 1e-4`), `Sharpe +0.99`, `€1,000 → €1,573`** |
-| **LIVE** | **Marco LIVE FULL (`M5`, C++20 `Live Sentinel`)** | `1X2 Brier: 0.46682 → 0.45323` | `1X2 Brier: 0.49135 → 0.46198` (`p = 0.00000`) | Active red cards (`11v10 = 1.575x`, `10v11 = 0.562x`): **`-0.0506` 1X2 Brier**, **`-0.0785` NextGoal Brier** |
+| **v3.1 (L2B)** | **FREE Non-Shot Expected Threat (`xT`) Proxy (FotMob €0)** | `0.012*pft + 0.025*box + 0.070*cc + 0.450*xA` (`EMA α=0.14`, `w_xt=+0.00518` pre-Marco) | Improves 2Y Blind 1X2 Brier by **`-2.26 bps` (`p = 0.0016`)** across `3,363` matches | Partial `r = +0.146` (`p = 3.2×10⁻⁴⁸`) on Pinnacle CLM across `9,928` Top-5 matches; strong Super-Buttafuori weight (`+0.81%/σ` 1X2, `+0.37%/σ` AH) |
+| **v3.1 (L2B)** | **FREE Lineup Continuity / Turnover XI (`rot_sr`, FotMob €0)** | Causal player starter-rate EMA (`α=0.12`), team XI mean at lineup release | **#1 positive CLV driver** in `1X2` (`+1.33%/σ`) and `AH` (`+1.13%/σ`) Super-Buttafuori | Partial `r = +0.190` (`p = 1.0×10⁻⁸¹`) on Pinnacle CLM across `9,928` matches beyond Layer 2 `Delta XI` |
+| **v3.1 (L3+L5)** | **3rd Market: Asian Handicap (`AH`) + Zero-Pinnacle Super-Buttafuori (`>= +0.5%`)** | Exact `Marco 9×9` integer/half/quarter pricing + `1/6-Kelly` cap `1.5%`, `2.5%` match cap | 2Y Blind (`n=969`): **`+2.18% CLV` (`t=+11.24`), `Sharpe 2.07`, `MaxDD 13.7%`, `€1k → €3,335`** | 6Y Causal (`n=2,317`): **`+1.87% CLV` (`t=+14.34`, `6/6` positive seasons), `Sharpe 1.49`, `€1k → €7,404`** (`1X2 +2.38%`, `AH +1.91%`, `O/U +0.67%`) |
+| **v3.1 (Exec)** | **Strict `lastStarting11` Lineup Filter + Daily `--today-only` Scan** | Automatically skips matches without fresh `predicted`/`confirmed` FotMob lineups | Eliminates blind stale-XI noise while running daily at `10:00 Europe/Rome` | Preserves full Layer 2 (`Delta XI` + `Turnover XI`) signal on every live pick |
+| **LIVE** | **Marco LIVE FULL (`M5`, C++20 `Live Sentinel`) + Exact AH FT Settlement** | `1X2 Brier: 0.46682 → 0.45323` | `1X2 Brier: 0.49135 → 0.46198` (`p = 0.00000`) | Active red cards (`11v10 = 1.575x`, `10v11 = 0.562x`): **`-0.0506` 1X2 Brier**, **`-0.0785` NextGoal Brier**; exact quarter/half/integer AH FT auto-settlement |
 
 ---
 
-## 2. Rejected Hypotheses & Negative Results Log (14 Experiments)
+## 2. Rejected Hypotheses & Negative Results Log (19 Experiments)
 
 Every item below was implemented, backtested strictly zero-leakage, and **deliberately excluded from production**:
 
@@ -44,6 +48,11 @@ Every item below was implemented, backtested strictly zero-leakage, and **delibe
 | **12** | **Kalman `K1` (`xGOT` Field Blend in Kalman Update)** | Marginally noisier than pure `npxG` (`field_k_ratio = 0.12`) | **REJECTED** | `xGOT` adds goalkeeper/finishing variance into outfield team-strength filtering; `npxG` is the cleaner process metric, while `npxGOT` belongs exclusively in Layer 2 GK skill. |
 | **13** | **Kalman `K3` (Discrete Jump-Shock Variance Inflation)** | Over-reacted to single-match outliers on Blind `24/25` & `25/26` | **REJECTED** | Smooth Riccati variance propagation (`Q_match = 0.075`, `Q_break = 0.10`, `Q_summer = 0.75`) already adapts optimally without jump overfitting. |
 | **14** | **Kalman `K4` (Gauss–Hermite Posterior Quadrature over `P_att, P_def`)** | Negligible Brier change (`< 0.00005`) at 9× compute cost | **REJECTED** | Posterior variance on established Top-5 clubs is small enough that point-estimate propagation through Marco `9×9` is indistinguishable from quadrature. |
+| **15** | **Shot-Zone 6D Spatial Overlap (`3.58M` Opta shot coordinates, 6Y)** | 2Y Blind `+0.5 bps` (`p = 0.835`); Poisson GLM NLL `p = 0.985` | **REJECTED** | Shot spatial coordinates are already compressed inside `npxG`/`xGOT` in Layers 1–2; re-gridding shots adds pure estimation noise. |
+| **16** | **Tactical Style Mismatch (High-Line/Possession vs Direct/Counter & Crosses, 6Y)** | 2Y Blind `+1.8 bps` (`p = 0.185`); all 14 spatial features `+4.7 bps` (`p = 0.217`) | **REJECTED** | Team-level tactical style proxies are largely priced by opening lines and Kalman team strengths. |
+| **17** | **2D `12×8` On-Ball Spatial Heatmaps (`Impect` Bundesliga `23/24`, `900k` events)** | Partial `r` on Pinnacle CLM = **`+0.000` (`p = 0.996`)**; OOS Brier `+14.0 bps` worse | **REJECTED** | Players adapt spatial zones opponent-by-opponent; 96-cell historical averages have fatal variance vs tiny goal-rate shifts. Saved `€600/yr` in paid heatmap APIs. |
+| **18** | **1v1 Wing vs Fullback Duels (`Wyscout 17/18` + `Impect 23/24`, `N = 1,482`)** | Partial `r = -0.037` (`p = 0.155`); portfolio CLV `-0.81%` worse | **REJECTED** | Wing-vs-fullback historical duel rates fail to generalize across tactical formations and help-defense schemes. |
+| **19** | **Impect `Bypassed Defenders` / Packing (`23/24`, `900k` events)** | Raw `r = +0.179`, but partial `r` controlling for shot `xG` = **`+0.017` (`p = 0.807`)** | **REJECTED** | Packing was merely a collinear proxy for shot `xG`; only **non-shot `xT`** carries true orthogonal progression alpha (`p = 3×10⁻⁴⁸`). |
 
 ---
 
@@ -58,17 +67,17 @@ Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_e
 ```
 - `Date`: `DD/MM/YY`
 - `League`: `E0` (Premier League), `I1` (Serie A), `SP1` (La Liga), `D1` (Bundesliga), `F1` (Ligue 1)
-- `Bet`: `"1"`, `"X"`, `"2"`, `"Over 2.5"`, `"Under 2.5"`
-- `Result`: `"1"`, `"X"`, `"2"`, `"GREENBOOK"`, `"REDBOOK"`, or empty (`""`) while open
+- `Bet`: `"1"`, `"X"`, `"2"`, `"Over 2.5"`, `"Under 2.5"`, `"AH Home <line>"`, `"AH Away <line>"` (e.g. `"AH Home -0.5"`, `"AH Away +0.25"`, `"AH Home 0.0"`)
+- `Result`: `"1"`, `"X"`, `"2"`, `"Over 2.5"`, `"Under 2.5"`, `"AH WIN"`, `"AH HALF-WIN"`, `"AH PUSH"`, `"AH HALF-LOSS"`, `"AH LOSS"`, `"GREENBOOK"`, `"REDBOOK"`, or empty (`""`) while open
 
-### B. `benchmark_v3_2026_2027.csv` (Institutional v3 Audit & Dual-Track CLV Ledger — 25 Columns)
-Appended in lockstep with `tracking_2026_2027.csv` starting from DeepPitch v3 launch, capturing line-shopping microstructure, Layer 5 Buttafuori scores, and realized Closing Line Value (both IT retail/exchange and Sharp institutional):
+### B. `benchmark_v3_2026_2027.csv` (Institutional v3/v3.1 Audit & Dual-Track CLV Ledger — 25 Columns)
+Appended in lockstep with `tracking_2026_2027.csv` starting from DeepPitch v3 launch, capturing line-shopping microstructure, Layer 5 Super-Buttafuori scores, and realized Closing Line Value (both IT retail/exchange and Sharp institutional):
 ```text
 Date,League,Match,Market,Bet,Lineup_Type,Model_Prob,Fair_Odds,ADM_Best_Odds,ADM_Book,BFE_IT_Net_Odds,Sharp_Odds,Exec_Odds,Match_Vig_Perc,EV_Perc,Buttafuori_Score,Stake_Euro,Result,Closing_Fair_Prob,Realized_CLV_IT,Realized_CLV_Sharp,Profit_IT,Bankroll_IT,Profit_Sharp,Bankroll_Sharp
 ```
-- `Market`: `"1X2"` or `"OU2.5"`
-- `Lineup_Type`: `"predicted"` (Friday/midweek scan) or `"confirmed"` (T-45m)
+- `Market`: `"1X2"`, `"OU2.5"`, or `"AH"`
+- `Lineup_Type`: `"predicted"` (daily morning scan) or `"confirmed"` (T-45m); `lastStarting11` and `unknown` are automatically skipped in `v3.1`
 - `BFE_IT_Net_Odds`: Betfair Exchange Italian net odds `1 + (q_gross - 1) * 0.955` (`-4.5%` commission)
-- `Sharp_Odds`: Pinnacle or Betfair Exchange gross reference odds at scan time
-- `Buttafuori_Score`: Layer 5 Ridge predicted CLV (threshold `>= -0.005` for `1X2`, `>= 0.000` for `OU2.5`)
-- `Closing_Fair_Prob`, `Realized_CLV_IT`, `Realized_CLV_Sharp`: auto-populated post-match by `src/settle_matches.py` from closing `PSCH/BFECH` odds
+- `Sharp_Odds`: Pinnacle or Betfair Exchange gross reference odds recorded for **post-hoc audit only** (zero influence on live `v3.1` decisions)
+- `Buttafuori_Score`: Layer 5 Super-Buttafuori Ridge predicted CLV (threshold `>= +0.005` across all 3 markets `1X2`, `OU2.5`, `AH`)
+- `Closing_Fair_Prob`, `Realized_CLV_IT`, `Realized_CLV_Sharp`: auto-populated post-match by `src/settle_matches.py` from official closing `PSCH/BFECH`, `PC>2.5/BFEC>2.5`, and `AHCh/PCAHH/PCAHA` (with cross-line Marco `9×9` calibration when the closing AH line moves)
