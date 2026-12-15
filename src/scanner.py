@@ -2126,8 +2126,11 @@ def run_matchday_scan(
                 pushed_files.append(BENCHMARK_V3_CSV)
         if newly_added or bench_backfilled > 0:
             git_commit_and_push(pushed_files, len(newly_added))
-        if not t45m or newly_added:
+        should_notify = bool(newly_added) or (not t45m and not (today_only and len(target_fixtures) == 0))
+        if should_notify:
             send_telegram_scan_digest(newly_added, current_bankroll, res)
+        elif today_only and len(target_fixtures) == 0:
+            print("[*] [TELEGRAM] Nessuna partita Top-5 in programma oggi (--today-only): notifica saltata.")
     elif dry_run:
         print("\n[DRY RUN] Nessun file CSV modificato, nessun push GitHub, nessuna notifica Telegram.")
 
