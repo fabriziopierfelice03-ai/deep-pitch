@@ -1934,8 +1934,8 @@ def run_matchday_scan(
             ah_sharp = ah_info.get("sharp", (q_ah_h, q_ah_a))
 
             ah_probs = v3_engine.predict_ah(pred_v3, home_line)
-            ev_ah_h = ah_probs["p_win_h"] * (q_ah_h - 1.0) - ah_probs["p_loss_h"]
-            ev_ah_a = ah_probs["p_win_a"] * (q_ah_a - 1.0) - ah_probs["p_loss_a"]
+            ev_ah_h = ah_probs["p_win_h"] * (q_ah_h - 1.0) - ah_probs["p_lose_h"]
+            ev_ah_a = ah_probs["p_lose_h"] * (q_ah_a - 1.0) - ah_probs["p_win_h"]
 
             if ev_ah_h >= ev_ah_a:
                 is_home_ah = True
@@ -1961,7 +1961,7 @@ def run_matchday_scan(
                 bf_ah = v3_engine.score_buttafuori_ah(
                     pred_v3,
                     home_line=home_line,
-                    odds_ah=(q_ah_h, q_ah_a),
+                    exec_odds_2=(q_ah_h, q_ah_a),
                     is_home=is_home_ah,
                     market_ah_avg=(avg_ah_h, avg_ah_a),
                 )
