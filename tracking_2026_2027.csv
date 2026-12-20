@@ -138,3 +138,5 @@ Date,League,Match,Bet,Bookmaker_odds,Model_probability,Fair_odds,EV_Perc,Stake_e
 19/12/26,E0,Liverpool-Tottenham Hotspur,AH Home -0.5,1.95,55.1%,1.81,7.45,14.57,AH WIN,+13.84,1115.91
 19/12/26,E0,Manchester City-Hull City,AH Home -2.0,2.09,50.6%,1.98,4.45,7.59,AH LOSS,-7.59,1108.32
 19/12/26,E0,AFC Bournemouth-Coventry City,AH Home -1.5,2.10,48.9%,2.04,2.77,4.67,AH LOSS,-4.67,1103.65
+20/12/26,D1,Freiburg-VfB Stuttgart,1,2.05,52.1%,1.92,6.83,17.96,,,
+20/12/26,E0,Brighton & Hove Albion-Ipswich Town,Under 2.5,2.60,40.6%,2.46,5.50,4.74,,,
