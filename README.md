@@ -5,7 +5,7 @@
 ### 5-Layer Probabilistic Football Pricing (`1X2` + `Over/Under 2.5` + `Asian Handicap`), Non-Shot `xT`, Lineup Continuity, Zero-Live-Pinnacle Meta-Labeling & C++20 In-Play Bellman RL
 
 [![Live Dashboard](https://img.shields.io/badge/Live%20Dashboard-Streamlit-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)](https://deep-pitch.duckdns.org)
-[![License: All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-555555.svg?style=flat-square)](LICENSE)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg?style=flat-square)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Live Feed](https://img.shields.io/badge/Live%20Sharp%20Feed-None%20(%E2%82%AC0%20API)-2ea043?style=flat-square)](#2-deeppitch-v31-full-p5--3-market-walk-forward-portfolio)
 [![Live Sentinel C++20](https://img.shields.io/badge/Live%20Sentinel-C%2B%2B20%20Marco%20M5%20(7%C2%B5s)-00599C?style=flat-square&logo=cplusplus&logoColor=white)](#in-play-execution-live-sentinel-c20--marco-live-m5)
@@ -257,11 +257,11 @@ deep-pitch/
 │   └── charts/                    # v3 & v3.1 benchmark & discovery figures
 ├── tracking_2026_2027.csv         # Live continuous 2026/27 bankroll ledger
 ├── benchmark_v3_2026_2027.csv     # 25-column v3/v3.1 CLV & dual-track audit ledger
-└── LICENSE                        # All Rights Reserved (Source-Available / Non-Commercial)
+└── LICENSE                        # PolyForm Noncommercial License 1.0.0
 ```
 
 ---
 
 ## Disclaimer & License
 
-This repository is an independent quantitative modeling and statistical research project published for educational study and portfolio review. See [LICENSE](LICENSE) (All Rights Reserved — non-commercial portfolio use only).
+This repository is an independent quantitative modeling and statistical research project published for educational study and portfolio review. Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
