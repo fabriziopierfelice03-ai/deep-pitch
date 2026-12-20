@@ -1,15 +1,15 @@
 # DeepPitch v3 — Quantitative Research Log, Ablation Audit & Data Schemas
 
-> **Scientific Discipline Principle:** In efficient sports betting markets (Signal-to-Noise Ratio < 1%), preventing overfitting and rejecting false positives out-of-sample is more valuable than adding model complexity. Every hypothesis below was evaluated under a **strict zero-leakage expanding-window protocol** (`t' < t`) across:
+> **Methodological Principle:** In efficient sports betting markets (Signal-to-Noise Ratio < 1%), preventing overfitting and rejecting false positives out-of-sample is more valuable than adding model complexity. Every hypothesis below was evaluated under a **causal expanding-window protocol** (`t' < t`) across:
 > - **OOF Training/Validation (`2019/20 – 2023/24`):** `8,141` Top-5 European matches
-> - **Blind Holdout #1 (`2024/25`):** `1,627` Top-5 matches
-> - **Blind Holdout #2 (`2025/26`, 100% virgin):** `1,752` Top-5 matches
+> - **Walk-Forward OOS #1 (`2024/25`):** `1,627` Top-5 matches
+> - **Walk-Forward OOS #2 (`2025/26`):** `1,752` Top-5 matches *(note: because multi-season diagnostics informed v3.1 feature selection, `2026/27` live execution is the sole strictly virgin forward holdout)*
 > - **Tier-2 Cross-Market Audit (`2022 – 2026`):** `9,153` matches across 8 secondary European leagues
 > - **In-Play Snapshot Benchmark (`2019 – 2026`):** `57,290` live Opta minute snapshots (`15', 30', 45', 60', 75'`)
 
 ---
 
-## 1. Certified Promotions (What Made It Into DeepPitch v3)
+## 1. Promoted Components (What Made It Into DeepPitch v3 / v3.1)
 
 | Layer | Component | Blind `2024/25` Impact | Blind `2025/26` Impact | Key Quantitative Proof |
 | :---: | :--- | :---: | :---: | :--- |
@@ -22,7 +22,7 @@
 | **L5** | **Causal Ridge Meta-Labeler ("Il Buttafuori", `alpha = 500`)** | Filters adverse-selection traps (`Solo Kalman -3.41% CLV`) | `1X2` IT CLV **`+1.45%`**, `O/U 2.5` IT CLV **`-0.86% → +0.90%` (`p = 0.0030`)** | Combined 2Y Blind IT portfolio (`ADM + Betfair IT NET -4.5%`): **`+1.27% CLV` (`p < 1e-4`), `Sharpe +0.99`, `€1,000 → €1,573`** |
 | **v3.1 (L2B)** | **FREE Non-Shot Expected Threat (`xT`) Proxy (FotMob €0)** | `0.012*pft + 0.025*box + 0.070*cc + 0.450*xA` (`EMA α=0.14`, `w_xt=+0.00518` pre-Marco) | Improves 2Y Blind 1X2 Brier by **`-2.26 bps` (`p = 0.0016`)** across `3,363` matches | Partial `r = +0.146` (`p = 3.2×10⁻⁴⁸`) on Pinnacle CLM across `9,928` Top-5 matches; strong Super-Buttafuori weight (`+0.81%/σ` 1X2, `+0.37%/σ` AH) |
 | **v3.1 (L2B)** | **FREE Lineup Continuity / Turnover XI (`rot_sr`, FotMob €0)** | Causal player starter-rate EMA (`α=0.12`), team XI mean at lineup release | **#1 positive CLV driver** in `1X2` (`+1.33%/σ`) and `AH` (`+1.13%/σ`) Super-Buttafuori | Partial `r = +0.190` (`p = 1.0×10⁻⁸¹`) on Pinnacle CLM across `9,928` matches beyond Layer 2 `Delta XI` |
-| **v3.1 (L3+L5)** | **3rd Market: Asian Handicap (`AH`) + Zero-Pinnacle Super-Buttafuori (`>= +0.5%`)** | Exact `Marco 9×9` integer/half/quarter pricing + `1/6-Kelly` cap `1.5%`, `2.5%` match cap | 2Y Blind (`n=969`): **`+2.18% CLV` (`t=+11.24`), `Sharpe 2.07`, `MaxDD 13.7%`, `€1k → €3,335`** | 6Y Causal (`n=2,317`): **`+1.87% CLV` (`t=+14.34`, `6/6` positive seasons), `Sharpe 1.49`, `€1k → €7,404`** (`1X2 +2.38%`, `AH +1.91%`, `O/U +0.67%`) |
+| **v3.1 (L3+L5)** | **3rd Market: Asian Handicap (`AH`) + Zero-Live-Pinnacle Super-Buttafuori (`>= +0.5%`)** | Exact `Marco 9×9` integer/half/quarter pricing + `1/6-Kelly` cap `1.5%`, `2.5%` match cap | 2Y Reset OOS (`n=969`, `942` in 6Y continuous slice): **`+2.18% CLV` (`t=+11.24` bet-level unclustered), `Sharpe 2.07`, `MaxDD 13.7%`, `€1k → €3,335`** | 6Y Causal (`n=2,317` = `939/430/948`): **`+1.87% CLV` (`t=+14.34` bet-level unclustered, `6/6` positive seasons), `Sharpe 1.49`, `€1k → €7,404`** (`1X2 +2.38%`, `AH +1.91%`, `O/U +0.67%`) |
 | **v3.1 (Exec)** | **Strict `lastStarting11` Lineup Filter + Daily `--today-only` Scan** | Automatically skips matches without fresh `predicted`/`confirmed` FotMob lineups | Eliminates blind stale-XI noise while running daily at `10:00 Europe/Rome` | Preserves full Layer 2 (`Delta XI` + `Turnover XI`) signal on every live pick |
 | **LIVE** | **Marco LIVE FULL (`M5`, C++20 `Live Sentinel`) + Exact AH FT Settlement** | `1X2 Brier: 0.46682 → 0.45323` | `1X2 Brier: 0.49135 → 0.46198` (`p = 0.00000`) | Active red cards (`11v10 = 1.575x`, `10v11 = 0.562x`): **`-0.0506` 1X2 Brier**, **`-0.0785` NextGoal Brier**; exact quarter/half/integer AH FT auto-settlement |
 
